@@ -1,0 +1,328 @@
+import { fetchCatalog, fetchSessionDrivers, fetchSessionAnalysis } from './api.js';
+import { store, normalizeHexColor } from './state.js';
+import { StrategyChartsManager } from './charts.js';
+import { TelemetryChartsManager } from './telemetryCharts.js';
+import { TrackDominanceMap } from './trackMap.js';
+import { queryAppElements, renderStrategyWorkspace, escapeHtml } from './strategyView.js';
+import { renderStickyLapMatrix, bindMatrixEvents, exportCleanedCsv, copyShareLink, renderDriverGrid } from './matrixView.js';
+import { TelemetryStudioController, resolveTelemetryLapColors } from './telemetryView.js';
+
+const els = queryAppElements();
+let analysisAbort = null;
+let fuelTimer = null;
+let pitTimer = null;
+
+const setStatus = (t, on = false) => { if (els.statusPill) { els.statusPill.textContent = t; els.statusPill.classList.toggle('is-loading', Boolean(on)); } };
+const showError = (m) => { if (els.errorBanner) { if (els.errorBannerText) els.errorBannerText.textContent = m || ''; else els.errorBanner.textContent = m || ''; els.errorBanner.classList.toggle('hidden', !m); } };
+const showToast = (m) => { if (els.toastContainer) { const el = Object.assign(document.createElement('div'), { className: 'toast-item', textContent: m }); els.toastContainer.appendChild(el); window.setTimeout(() => el.remove(), 2800); } };
+
+function getDriversMap() {
+  const map = new Map();
+  for (const d of [...store.state.driversRoster, ...(store.state.analysis?.drivers || [])]) {
+    const n = Number(d.driver_number);
+    if (!map.has(n)) map.set(n, { ...d, team_colour: normalizeHexColor(d.team_colour) });
+  }
+  return map;
+}
+
+const trackMap = new TrackDominanceMap({ canvasEl: els.trackMapCanvas, legendEl: els.trackMapLegend, statusBadgeEl: els.trackMapStatusBadge });
+const easyTrackMap = new TrackDominanceMap({ canvasEl: els.easyTrackMapCanvas, legendEl: els.easyTrackMapLegend, statusBadgeEl: null });
+let telCtrl = null;
+const telemetryCharts = new TelemetryChartsManager({
+  onHoverDistancePct: (pct) => { if (!store.state.playback.playing) telCtrl?.updateCursor(pct, { syncTooltip: false }); },
+});
+const strategyCharts = new StrategyChartsManager({
+  paceEl: els.racePaceChart, traceEl: els.raceTraceChart, degEl: els.degradationChart,
+  onLapPointClick: (dNum, lNum) => telCtrl?.toggleLap(`${dNum}:${lNum}`),
+});
+
+const syncMatrix = () => { if (store.state.analysis) renderStickyLapMatrix({ analysis: store.state.analysis, els, getDriversMap }); };
+const renderStrategy = () => renderStrategyWorkspace({
+  els, strategyCharts, getDriversMap,
+  renderStickyLapMatrix: (analysis) => renderStickyLapMatrix({ analysis, els, getDriversMap }),
+});
+
+function applyViewMode(mode) {
+  const isEasy = mode === 'easy';
+  for (const b of els.viewTabs) {
+    const on = b.dataset.view === mode || (!isEasy && b.dataset.view === 'combined');
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  }
+  els.easyWorkspace?.classList.toggle('hidden', !isEasy);
+  els.strategyWorkspace?.classList.toggle('hidden', isEasy || mode === 'telemetry');
+  els.telemetryWorkspace?.classList.toggle('hidden', isEasy || mode === 'strategy');
+  els.strategyCleaningCard?.classList.toggle('hidden', isEasy);
+  els.exportCsvBtn?.classList.toggle('hidden', isEasy);
+  if (mode === 'strategy' && !window.matchMedia('(max-width: 720px)').matches) {
+    document.getElementById('deg-studio-details')?.setAttribute('open', '');
+    document.getElementById('lap-matrix-details')?.setAttribute('open', '');
+  }
+  window.requestAnimationFrame(() => { strategyCharts.resize(); telemetryCharts.resize(); trackMap.resize(); easyTrackMap.resize(); });
+}
+
+telCtrl = new TelemetryStudioController({ els, trackMap, easyTrackMap, telemetryCharts, setStatus, showError, showToast, onMatrixSync: syncMatrix, applyViewMode });
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  try { window.localStorage?.setItem('pitwall_theme', theme); } catch (_) { /* ignore */ }
+  if (els.themeIcon) els.themeIcon.textContent = theme === 'dark' ? '☀' : '☾';
+  if (els.themeLabel) els.themeLabel.textContent = theme === 'dark' ? 'Light' : 'Dark';
+  if (store.state.analysis) {
+    strategyCharts.renderAll({
+      analysis: store.state.analysis, driversMap: getDriversMap(),
+      fuelCorrectionEnabled: store.state.fuelCorrectionEnabled, showOutliers: store.state.showOutliers, theme,
+    });
+  }
+  const lapColors = resolveTelemetryLapColors(store.state.telemetry?.laps || []);
+  telemetryCharts.render({ telemetry: store.state.telemetry, lapColors, theme });
+  trackMap.setData({ telemetry: store.state.telemetry, lapColors, theme });
+  easyTrackMap.setData({ telemetry: store.state.telemetry, lapColors, theme });
+}
+
+const isRace = (s) => ['session_name', 'session_type'].some((k) => String(s[k] || '').toLowerCase() === 'race');
+
+function pickDefaultSession(events = []) {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const r = (events[i].sessions || []).find(isRace);
+    if (r) return { meetingKey: events[i].meeting_key, sessionKey: r.session_key };
+  }
+  const ev = events[events.length - 1];
+  const s = (ev?.sessions || [])[(ev?.sessions || []).length - 1];
+  return s ? { meetingKey: ev.meeting_key, sessionKey: s.session_key } : null;
+}
+
+function findEventBySession(events = [], key) {
+  for (const ev of events) {
+    const s = (ev.sessions || []).find((x) => Number(x.session_key) === Number(key));
+    if (s) return { event: ev, session: s };
+  }
+  return null;
+}
+
+function updateBanner() {
+  const found = findEventBySession(store.state.catalog?.events, store.state.sessionKey);
+  if (!els.banner) return;
+  if (!found) { els.banner.textContent = `${store.state.year} Season • Session #${store.state.sessionKey || '—'}`; return; }
+  const { event, session } = found;
+  const lapsTxt = store.state.analysis?.total_laps ? ` • ${store.state.analysis.total_laps} Laps` : '';
+  els.banner.textContent = `${store.state.year} ${event.country_name} (${event.circuit_short_name || event.location}) • ${session.session_name}${lapsTxt}`;
+}
+
+function renderCatalogSelects() {
+  const events = store.state.catalog?.events || [];
+  if (els.catalogCountBadge) els.catalogCountBadge.textContent = `${events.length} GPs`;
+  if (!events.length) {
+    els.eventSelect.innerHTML = '<option value="">No events found</option>';
+    els.sessionSelect.innerHTML = '<option value="">No sessions</option>';
+    return;
+  }
+  els.eventSelect.innerHTML = events.map((ev) => {
+    const lbl = ev.country_name === ev.location ? `${ev.country_name} GP` : `${ev.country_name} — ${ev.location}`;
+    return `<option value="${ev.meeting_key}" ${Number(ev.meeting_key) === Number(store.state.meetingKey) ? 'selected' : ''}>${escapeHtml(lbl)}</option>`;
+  }).join('');
+  const activeEv = events.find((e) => Number(e.meeting_key) === Number(store.state.meetingKey)) || events[0];
+  els.sessionSelect.innerHTML = (activeEv?.sessions || []).map((s) => (
+    `<option value="${s.session_key}" ${Number(s.session_key) === Number(store.state.sessionKey) ? 'selected' : ''}>${escapeHtml(s.session_name || s.session_type || `Session ${s.session_key}`)}</option>`
+  )).join('');
+  updateBanner();
+}
+
+function drawDrivers() { renderDriverGrid({ els }); }
+
+async function refreshAnalysis() {
+  const { sessionKey, selectedDrivers, fuelEffect, iqrK, pitLoss } = store.state;
+  if (!sessionKey) return;
+  if (!selectedDrivers.length) {
+    store.update({ analysis: null }, { syncUrl: true });
+    renderStrategy();
+    setStatus('Select drivers', false);
+    return;
+  }
+  analysisAbort?.abort();
+  analysisAbort = new AbortController();
+  setStatus('Analyzing pace & wear…', true);
+  showError('');
+  try {
+    const analysis = await fetchSessionAnalysis(sessionKey, { drivers: selectedDrivers, fuelEffect, iqrK, pitLoss }, analysisAbort.signal);
+    store.update({ analysis }, { syncUrl: true });
+    updateBanner();
+    renderStrategy();
+    setStatus('Ready', false);
+  } catch (err) {
+    if (err.name !== 'AbortError') { setStatus('Error', false); showError(`Analysis error: ${err.message}`); }
+  }
+}
+
+async function loadSession(sessionKey, { autoTel = false } = {}) {
+  setStatus('Loading drivers…', true);
+  showError('');
+  try {
+    const resp = await fetchSessionDrivers(sessionKey);
+    const roster = (resp.drivers || []).map((d) => ({
+      ...d, driver_number: Number(d.driver_number),
+      driver_code: d.driver_code || d.name_acronym || String(d.driver_number),
+      team_colour: normalizeHexColor(d.team_colour),
+    }));
+    const valid = new Set(roster.map((d) => d.driver_number));
+    let active = store.state.selectedDrivers.filter((n) => valid.has(Number(n)));
+    if (!active.length && roster.length) active = valid.has(14) && valid.has(55) ? [14, 55] : roster.slice(0, Math.min(2, roster.length)).map((d) => d.driver_number);
+    store.update({ sessionKey: Number(sessionKey), driversRoster: roster, selectedDrivers: active });
+    drawDrivers();
+    await refreshAnalysis();
+    if (autoTel && store.state.telemetryLapIds.length) await telCtrl.refresh();
+    else if (!autoTel) telCtrl.render();
+  } catch (err) {
+    setStatus('Error', false);
+    showError(`Failed to load session ${sessionKey}: ${err.message}`);
+  }
+}
+
+async function loadYearCatalog(year, { preserve = true } = {}) {
+  setStatus(`Loading ${year} catalog…`, true);
+  showError('');
+  try {
+    const catalog = await fetchCatalog(year);
+    const events = catalog.events || [];
+    const found = preserve && store.state.sessionKey ? findEventBySession(events, store.state.sessionKey) : null;
+    const picked = found ? { meetingKey: found.event.meeting_key, sessionKey: found.session.session_key } : pickDefaultSession(events);
+    const changed = Number(picked?.sessionKey) !== Number(store.state.sessionKey);
+    store.update({
+      year: Number(year), catalog,
+      meetingKey: picked?.meetingKey ?? null, sessionKey: picked?.sessionKey ?? null,
+      ...(changed ? { telemetryLapIds: [], telemetry: null } : {}),
+    });
+    renderCatalogSelects();
+    if (picked?.sessionKey) await loadSession(picked.sessionKey, { autoTel: !changed });
+    else setStatus('No sessions', false);
+  } catch (err) {
+    setStatus('Error', false);
+    showError(`Failed to load ${year} season catalog: ${err.message}`);
+  }
+}
+
+function bindEvents() {
+  for (const b of els.viewTabs) b.addEventListener('click', () => { store.update({ viewMode: b.dataset.view }); applyViewMode(b.dataset.view); });
+  els.themeToggle?.addEventListener('click', () => { const n = store.state.theme === 'dark' ? 'light' : 'dark'; store.update({ theme: n }, { syncUrl: false }); applyTheme(n); });
+  els.shareLinkBtn?.addEventListener('click', () => copyShareLink(showToast));
+  els.exportCsvBtn?.addEventListener('click', () => exportCleanedCsv(showToast));
+  els.yearSelect?.addEventListener('change', (e) => loadYearCatalog(Number.parseInt(e.target.value, 10), { preserve: false }));
+  els.eventSelect?.addEventListener('change', async (e) => {
+    const meetingKey = Number.parseInt(e.target.value, 10);
+    const ev = (store.state.catalog?.events || []).find((x) => Number(x.meeting_key) === meetingKey);
+    const sList = ev?.sessions || [];
+    const race = sList.find(isRace) || sList[sList.length - 1];
+    if (!race) return;
+    store.update({ meetingKey, sessionKey: race.session_key, telemetryLapIds: [], telemetry: null });
+    renderCatalogSelects();
+    await loadSession(race.session_key);
+  });
+  els.sessionSelect?.addEventListener('change', async (e) => {
+    const k = Number.parseInt(e.target.value, 10);
+    if (!Number.isFinite(k)) return;
+    store.update({ sessionKey: k, telemetryLapIds: [], telemetry: null });
+    updateBanner();
+    await loadSession(k);
+  });
+
+  els.driverGrid?.addEventListener('click', async (e) => {
+    const dNum = Number.parseInt(e.target.closest('.driver-tile')?.dataset?.driver, 10);
+    if (!Number.isFinite(dNum)) return;
+    const cur = store.state.selectedDrivers.slice();
+    const idx = cur.indexOf(dNum);
+    if (idx >= 0) cur.splice(idx, 1); else cur.push(dNum);
+    store.update({ selectedDrivers: cur });
+    drawDrivers();
+    await refreshAnalysis();
+  });
+  els.resetDriversBtn?.addEventListener('click', async () => { store.update({ selectedDrivers: store.state.driversRoster.slice(0, 2).map((d) => d.driver_number) }); drawDrivers(); await refreshAnalysis(); });
+  els.clearDriversBtn?.addEventListener('click', async () => { store.update({ selectedDrivers: [] }); drawDrivers(); await refreshAnalysis(); });
+
+  els.fuelToggle?.addEventListener('change', (e) => {
+    const on = Boolean(e.target.checked);
+    els.fuelValueLabel.textContent = on ? `${Number(store.state.fuelEffect).toFixed(3)} s/lap` : 'OFF (Raw)';
+    store.update({ fuelCorrectionEnabled: on });
+    renderStrategy();
+  });
+  els.fuelSlider?.addEventListener('input', (e) => {
+    const val = Number.parseFloat(e.target.value);
+    if (!Number.isFinite(val)) return;
+    const on = val > 0;
+    els.fuelToggle.checked = on;
+    els.fuelValueLabel.textContent = on ? `${val.toFixed(3)} s/lap` : 'OFF (Raw)';
+    store.update({ fuelEffect: Number(val.toFixed(3)), fuelCorrectionEnabled: on });
+    window.clearTimeout(fuelTimer);
+    fuelTimer = window.setTimeout(refreshAnalysis, 180);
+  });
+  els.outliersToggle?.addEventListener('change', (e) => { store.update({ showOutliers: Boolean(e.target.checked) }); renderStrategy(); });
+  els.pitLossInput?.addEventListener('input', (e) => {
+    const val = Number.parseFloat(e.target.value);
+    if (!Number.isFinite(val) || val < 1 || val > 120) return;
+    store.update({ pitLoss: Number(val.toFixed(1)) });
+    if (els.pitLossBadge) els.pitLossBadge.textContent = `Pit Loss: ${val.toFixed(1)}s`;
+    window.clearTimeout(pitTimer);
+    pitTimer = window.setTimeout(refreshAnalysis, 220);
+  });
+
+  els.readoutGuideToggle?.addEventListener('click', () => {
+    const open = els.readoutGuide?.classList.toggle('hidden') === false;
+    els.readoutGuideToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    els.readoutGuideToggle.textContent = open ? 'Hide details' : 'Model details & guide';
+  });
+  els.cleaningBadge?.addEventListener('click', () => {
+    const open = els.cleaningPillContainer?.classList.toggle('is-open');
+    els.cleaningBadge.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  els.mobileControlsToggle?.addEventListener('click', () => {
+    const collapsed = els.controlRail?.classList.toggle('is-mobile-collapsed');
+    els.mobileControlsToggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    els.mobileControlsToggle.textContent = collapsed
+      ? '⚙ Session, Drivers & Cleaning Controls ▾'
+      : '⚙ Hide Session, Drivers & Cleaning Controls ▴';
+  });
+  els.retryLoadBtn?.addEventListener('click', () => loadYearCatalog(store.state.year, { preserve: true }));
+
+  document.getElementById('deg-studio-details')?.addEventListener('toggle', () => {
+    window.requestAnimationFrame(() => strategyCharts.resize());
+  });
+  els.easyTelemetryDetails?.addEventListener('toggle', () => {
+    window.requestAnimationFrame(() => { telemetryCharts.resize(); easyTrackMap.resize(); });
+  });
+  const switchToAdvanced = () => { store.update({ viewMode: 'combined' }); applyViewMode('combined'); };
+  els.easyToAdvancedBtn?.addEventListener('click', switchToAdvanced);
+  els.easyTelemetryToAdvancedBtn?.addEventListener('click', switchToAdvanced);
+
+  bindMatrixEvents({ els, onToggleLap: (t) => telCtrl.toggleLap(t) });
+  telCtrl.bindEvents();
+  window.addEventListener('resize', () => { strategyCharts.resize(); telemetryCharts.resize(); trackMap.resize(); easyTrackMap.resize(); });
+}
+
+async function bootstrap() {
+  store.initFromUrl();
+  if (els.yearSelect) els.yearSelect.value = String(store.state.year);
+  if (els.fuelToggle) els.fuelToggle.checked = Boolean(store.state.fuelCorrectionEnabled);
+  if (els.fuelSlider) els.fuelSlider.value = Number(store.state.fuelEffect).toFixed(3);
+  if (els.fuelValueLabel) els.fuelValueLabel.textContent = store.state.fuelCorrectionEnabled ? `${Number(store.state.fuelEffect).toFixed(3)} s/lap` : 'OFF (Raw)';
+  if (els.outliersToggle) els.outliersToggle.checked = Boolean(store.state.showOutliers);
+  if (els.pitLossInput) els.pitLossInput.value = Number(store.state.pitLoss).toFixed(1);
+  applyTheme(store.state.theme);
+  applyViewMode(store.state.viewMode);
+  if (window.matchMedia('(max-width: 720px)').matches) {
+    for (const id of ['readout-context-details', 'kpi-strip-details', 'deg-studio-details', 'lap-matrix-details']) {
+      document.getElementById(id)?.removeAttribute('open');
+    }
+  } else if (store.state.viewMode === 'combined') {
+    document.getElementById('lap-matrix-details')?.removeAttribute('open');
+  }
+  strategyCharts.init();
+  telemetryCharts.init(store.state.theme);
+  trackMap.draw();
+  easyTrackMap.draw();
+  bindEvents();
+  await loadYearCatalog(store.state.year, { preserve: true });
+  if (!store.state.telemetryLapIds.length && store.state.analysis?.laps?.length) {
+    await telCtrl.compareFastestLaps({ scroll: false });
+  }
+}
+
+bootstrap();

@@ -1,0 +1,283 @@
+/**
+ * PitWall Tempo — 7-Channel Synchronized Telemetry ECharts Manager
+ * Linked via echarts.connect('telemetry') across 0%–100% normalized lap distance.
+ */
+
+import { formatSignedDelta, normalizeHexColor } from './state.js';
+import { TELEMETRY_CHANNELS, getThemePalette } from './charts.js';
+
+export class TelemetryChartsManager {
+  constructor({ onHoverDistancePct } = {}) {
+    this.charts = new Map();
+    this.easySpeedChart = null;
+    this.onHoverDistancePct = onHoverDistancePct;
+    this._initialized = false;
+  }
+
+  init(theme = 'dark') {
+    const echarts = window.echarts;
+    if (!echarts) return;
+
+    for (const ch of TELEMETRY_CHANNELS) {
+      const dom = document.getElementById(ch.elId);
+      if (!dom) continue;
+      let inst = this.charts.get(ch.key);
+      if (!inst || inst.isDisposed()) {
+        inst = echarts.init(dom, null, { renderer: 'canvas' });
+        inst.group = 'telemetry';
+        inst.on('updateAxisPointer', (evt) => {
+          const axesInfo = evt?.axesInfo;
+          if (Array.isArray(axesInfo) && axesInfo.length > 0 && this.onHoverDistancePct) {
+            const val = axesInfo[0]?.value;
+            if (Number.isFinite(Number(val))) {
+              this.onHoverDistancePct(Number(val));
+            }
+          }
+        });
+        this.charts.set(ch.key, inst);
+      }
+    }
+
+    echarts.connect('telemetry');
+
+    const easyDom = document.getElementById('easy-speed-chart');
+    if (easyDom && (!this.easySpeedChart || this.easySpeedChart.isDisposed())) {
+      this.easySpeedChart = echarts.init(easyDom, null, { renderer: 'canvas' });
+      this.easySpeedChart.on('updateAxisPointer', (evt) => {
+        const axesInfo = evt?.axesInfo;
+        if (Array.isArray(axesInfo) && axesInfo.length > 0 && this.onHoverDistancePct) {
+          const val = axesInfo[0]?.value;
+          if (Number.isFinite(Number(val))) this.onHoverDistancePct(Number(val));
+        }
+      });
+    }
+
+    if (!this._initialized) {
+      this._initialized = true;
+      this.render({ telemetry: null, lapColors: {}, theme });
+    }
+  }
+
+  resize() {
+    for (const inst of this.charts.values()) {
+      inst?.resize();
+    }
+    this.easySpeedChart?.resize();
+  }
+
+  highlightDistancePct(distancePct, telemetry) {
+    const firstInst = this.charts.get('speed');
+    if (!telemetry?.laps?.length) return;
+    const gridLen = telemetry.laps[0]?.distance_pct?.length || 0;
+    if (gridLen < 2) return;
+    const idx = Math.min(
+      gridLen - 1,
+      Math.max(0, Math.round((Number(distancePct) / 100) * (gridLen - 1)))
+    );
+    firstInst?.dispatchAction({
+      type: 'showTip',
+      seriesIndex: 0,
+      dataIndex: idx,
+    });
+    this.easySpeedChart?.dispatchAction({
+      type: 'showTip',
+      seriesIndex: 0,
+      dataIndex: idx,
+    });
+  }
+
+  render({ telemetry, lapColors = {}, theme = 'dark' }) {
+    this.init(theme);
+    const palette = getThemePalette(theme);
+    const laps = telemetry?.laps || [];
+
+    for (const ch of TELEMETRY_CHANNELS) {
+      const inst = this.charts.get(ch.key);
+      if (!inst) continue;
+
+      const series = laps.map((lap) => {
+        const rawArr = ch.key === 'delta' ? lap.delta_s : lap[ch.key];
+        const distArr = lap.distance_pct || [];
+        const color = lapColors[lap.lap_id] || normalizeHexColor(lap.team_colour);
+        const data = [];
+        const len = Math.min(distArr.length, Array.isArray(rawArr) ? rawArr.length : 0);
+        for (let i = 0; i < len; i += 1) {
+          data.push([Number(distArr[i]), Number(rawArr[i])]);
+        }
+
+        const s = {
+          name: `${lap.driver_code} L${lap.lap_number}`,
+          type: 'line',
+          data,
+          showSymbol: false,
+          step: ch.step || false,
+          itemStyle: { color },
+          lineStyle: {
+            color,
+            width: 1.9,
+            type: lap.is_secondary_style ? 'dashed' : 'solid',
+          },
+          emphasis: { focus: 'series' },
+        };
+
+        if (ch.key === 'drs') {
+          s.areaStyle = { color, opacity: 0.14 };
+        }
+
+        if (ch.zeroLine && lap.lap_id === telemetry?.reference_lap_id) {
+          s.markLine = {
+            silent: true,
+            symbol: 'none',
+            lineStyle: { color: palette.zeroLine, type: 'dashed', width: 1 },
+            data: [{ yAxis: 0 }],
+            label: { show: false },
+          };
+        }
+
+        return s;
+      });
+
+      if (laps.length > 0 && series[0]) {
+        const sectorMarks = [
+          { xAxis: 33.3, label: { formatter: 'S2', position: 'insideEndTop', color: palette.muted, fontSize: 9.5 } },
+          { xAxis: 66.7, label: { formatter: 'S3', position: 'insideEndTop', color: palette.muted, fontSize: 9.5 } },
+        ];
+        const existingData = series[0].markLine?.data || [];
+        series[0].markLine = {
+          silent: true,
+          symbol: 'none',
+          lineStyle: { color: palette.gridBorder, type: 'dashed', width: 1 },
+          data: [...existingData, ...sectorMarks],
+        };
+      }
+
+      const bottomPad = ch.isBottom ? 46 : 18;
+
+      const hasAnyDrs = ch.key === 'drs' && laps.some((l) => (l.drs || []).some((v) => Number(v) >= 1));
+      const graphicItems = [];
+      if (laps.length > 0) {
+        graphicItems.push({
+          type: 'text',
+          left: 'center',
+          top: 'middle',
+          silent: true,
+          style: {
+            text: 'PITWALL TEMPO',
+            fill: palette.muted,
+            opacity: 0.14,
+            font: '700 18px sans-serif',
+          },
+        });
+        if (ch.key === 'drs' && !hasAnyDrs) {
+          graphicItems.push({
+            type: 'text',
+            right: 24,
+            top: 8,
+            silent: true,
+            style: {
+              text: 'No DRS activation on selected laps (clean air)',
+              fill: palette.subtext,
+              font: '600 10.5px monospace',
+            },
+          });
+        }
+      }
+
+      const option = {
+          animation: false,
+          graphic: graphicItems,
+          grid: { left: 66, right: 18, top: 10, bottom: bottomPad },
+          tooltip: {
+            trigger: 'axis',
+            backgroundColor: palette.tooltipBg,
+            borderColor: palette.tooltipBorder,
+            textStyle: { color: palette.text, fontSize: 11 },
+            axisPointer: {
+              type: 'line',
+              lineStyle: { color: '#06b6d4', width: 1, type: 'dashed' },
+            },
+            formatter: (params) => {
+              if (!Array.isArray(params) || params.length === 0) return '';
+              const pct = Number(params[0].axisValue).toFixed(1);
+              const lines = [
+                `<div style="font-family:monospace;font-weight:700;margin-bottom:2px;">${ch.label} @ ${pct}%</div>`,
+              ];
+              for (const p of params) {
+                const rawVal = p.data?.[1];
+                let formatted = '—';
+                if (Number.isFinite(rawVal)) {
+                  if (ch.binary) formatted = rawVal >= 1 ? 'ON' : 'OFF';
+                  else if (ch.key === 'delta') formatted = formatSignedDelta(rawVal, 3);
+                  else formatted = `${rawVal.toFixed(ch.decimals ?? 0)}${ch.unit ? ` ${ch.unit}` : ''}`;
+                }
+                lines.push(
+                  `<div style="display:flex;justify-content:space-between;gap:12px;font-family:monospace;">` +
+                    `<span>${p.marker}${p.seriesName}</span><strong>${formatted}</strong></div>`
+                );
+              }
+              return lines.join('');
+            },
+          },
+          xAxis: {
+            type: 'value',
+            min: 0,
+            max: 100,
+            name: ch.isBottom ? 'Lap Distance (%)' : '',
+            nameLocation: 'middle',
+            nameGap: 20,
+            axisLabel: {
+              show: Boolean(ch.isBottom),
+              color: palette.subtext,
+              fontFamily: 'monospace',
+              fontSize: 10.5,
+              formatter: (v) => `${v}%`,
+            },
+            nameTextStyle: { color: palette.muted, fontSize: 10.5 },
+            axisTick: { show: Boolean(ch.isBottom) },
+            axisLine: { lineStyle: { color: palette.gridBorder } },
+            splitLine: { lineStyle: { color: palette.splitLine } },
+          },
+          yAxis: {
+            type: 'value',
+            name: '',
+            scale: Boolean(ch.scale),
+            min: ch.min,
+            max: ch.max,
+            interval: ch.interval,
+            axisLabel: {
+              color: palette.subtext,
+              fontFamily: 'monospace',
+              fontSize: 10.5,
+              formatter: (v) => {
+                if (ch.binary) return v >= 1 ? 'ON' : 'OFF';
+                if (ch.key === 'delta') return `${v > 0 ? '+' : ''}${Number(v).toFixed(1)}s`;
+                return String(Math.round(v * 100) / 100);
+              },
+            },
+            axisLine: { lineStyle: { color: palette.gridBorder } },
+            splitLine: { lineStyle: { color: palette.splitLine } },
+          },
+          dataZoom: ch.isBottom
+            ? [
+                { type: 'inside', xAxisIndex: 0, filterMode: 'none' },
+                {
+                  type: 'slider',
+                  xAxisIndex: 0,
+                  filterMode: 'none',
+                  height: 15,
+                  bottom: 3,
+                  borderColor: palette.gridBorder,
+                  fillerColor: palette.zoomFill,
+                  textStyle: { color: palette.muted, fontSize: 9.5 },
+                },
+              ]
+            : [{ type: 'inside', xAxisIndex: 0, filterMode: 'none' }],
+          series,
+      };
+      inst.setOption(option, true);
+      if (ch.key === 'speed' && this.easySpeedChart) {
+        this.easySpeedChart.setOption(option, true);
+      }
+    }
+  }
+}
