@@ -1,6 +1,6 @@
 # PitWall Tempo — F1 Race Strategy, Tyre Degradation & Telemetry Studio
 
-[![CI](https://github.com/your-username/pitwall-tempo/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
+[![CI](https://github.com/sayomideade-source/pitwall-tempo/actions/workflows/ci.yml/badge.svg)](https://github.com/sayomideade-source/pitwall-tempo/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-38BDF8.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981.svg)](LICENSE)
 
@@ -150,22 +150,12 @@ pitwall-tempo/
 
 ---
 
-## Publishing to GitHub & Deploying to Vercel
+## Limitations & Modeling Caveats
 
-### Push to a New GitHub Repository
-
-```bash
-git init -b main
-git add .
-git commit -m "feat: PitWall Tempo F1 race strategy & telemetry studio"
-git remote add origin https://github.com/<your-username>/pitwall-tempo.git
-git push -u origin main
-```
-
-### Zero-Config Vercel Deployment
-PitWall Tempo is pre-configured for native Vercel FastAPI serverless deployment:
-- Root `app.py` exports the FastAPI ASGI `app` instance and automatically detects `requirements.txt` (no legacy `vercel.json` `builds` block needed).
-- When `VERCEL=1` is present in the runtime environment, `OpenF1Client` automatically redirects response caching from `data/cache` to writable serverless `/tmp/pitwall_openf1_cache` with graceful read-only `OSError` fallback.
+- **Fuel Correction (`0.060 s/lap` default):** A standard F1 rule-of-thumb estimate for mass reduction as fuel burns; real burn rates vary by circuit, lift-and-coast, and power-unit mode.
+- **Trend Fit vs. Pure Tyre Wear:** OLS regression slopes and $R^2$ measure linear pace fit across clean laps only—they cannot fully isolate tyre degradation from traffic, track evolution, setup differences, or fuel-assumption error.
+- **Pit-Window Crossover Model:** Provided as an illustrative teaching aid assuming constant prior-stint slopes and fresh-tyre deltas; it ignores traffic, Safety Car / VSC neutralizations, and tyre warm-up.
+- **Telemetry & Turn Labels:** OpenF1 `car_data` (~3.7 Hz) and `location` coverage varies by session, and `DRS` traces reflect whether the selected drivers activated DRS on those laps. Official turn numbers are mapped for 25 F1 circuits with a curvature-peak fallback for others.
 
 ---
 

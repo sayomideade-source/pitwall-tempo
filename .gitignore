@@ -5,4 +5,7 @@ __pycache__/
 data/
 .vercel/
 .superpowers/
+.env
+.env.*
+output/
 .DS_Store
