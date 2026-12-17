@@ -1,0 +1,173 @@
+"""Lightweight OpenF1 API client with local JSON caching and polite retries."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+from typing import Any
+import urllib.parse
+
+import requests
+
+_REPO_DEFAULT_CACHE_DIR = Path(__file__).resolve().parents[1] / "data" / "cache"
+
+
+def _is_default_repo_cache(cache_dir: str | Path) -> bool:
+    candidate = Path(cache_dir)
+    if candidate == Path("data/cache"):
+        return True
+    try:
+        return candidate.resolve() == _REPO_DEFAULT_CACHE_DIR.resolve()
+    except OSError:
+        return candidate == _REPO_DEFAULT_CACHE_DIR
+
+
+class OpenF1Client:
+    """Client for the public OpenF1 REST API (v1)."""
+
+    BASE_URL = "https://api.openf1.org/v1"
+
+    def __init__(self, cache_dir: str | Path = "data/cache", min_delay_s: float = 0.35) -> None:
+        if os.environ.get("VERCEL") and _is_default_repo_cache(cache_dir):
+            self.cache_dir = Path(tempfile.gettempdir()) / "pitwall_openf1_cache"
+        else:
+            self.cache_dir = Path(cache_dir)
+        try:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        self.min_delay_s = min_delay_s
+        self._last_request_ts = 0.0
+        self.session = requests.Session()
+
+    def _cache_path(
+        self,
+        endpoint: str,
+        params: dict[str, Any],
+        raw_filters: list[str] | None = None,
+    ) -> Path:
+        payload: dict[str, Any] = {"endpoint": endpoint, "params": params}
+        if raw_filters:
+            payload["raw_filters"] = list(raw_filters)
+        canonical = json.dumps(payload, sort_keys=True)
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+        return self.cache_dir / f"{endpoint}_{digest}.json"
+
+    def get(
+        self,
+        endpoint: str,
+        params: dict[str, Any] | None = None,
+        raw_filters: list[str] | None = None,
+        use_cache: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Fetch an OpenF1 endpoint, using disk cache when available.
+
+        `raw_filters` (such as `date>=...` and `date<...`) are appended literally
+        to the query string without percent-encoding `<`, `>`, or `=`.
+        """
+        params = params or {}
+        cleaned_filters = [f.strip() for f in (raw_filters or []) if f and f.strip()]
+        cache_file = self._cache_path(endpoint, params, cleaned_filters or None)
+
+        if use_cache:
+            try:
+                if cache_file.exists():
+                    return json.loads(cache_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                pass
+
+        base_url = f"{self.BASE_URL}/{endpoint}"
+        query_parts: list[str] = []
+        if params:
+            query_parts.append(urllib.parse.urlencode(sorted(params.items())))
+        if cleaned_filters:
+            query_parts.extend(cleaned_filters)
+        url = f"{base_url}?{'&'.join(query_parts)}" if query_parts else base_url
+
+        for attempt in range(4):
+            elapsed = time.monotonic() - self._last_request_ts
+            if elapsed < self.min_delay_s:
+                time.sleep(self.min_delay_s - elapsed)
+
+            self._last_request_ts = time.monotonic()
+            resp = self.session.get(url, timeout=20)
+
+            if resp.status_code == 200:
+                data = resp.json()
+                if use_cache:
+                    try:
+                        cache_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                    except OSError:
+                        pass
+                return data
+            if resp.status_code == 404:
+                return []
+            if resp.status_code in (429, 500, 502, 503, 504):
+                time.sleep(1.5 * (attempt + 1))
+                continue
+
+            resp.raise_for_status()
+
+        resp.raise_for_status()
+        return []
+
+    def get_meetings(self, year: int) -> list[dict[str, Any]]:
+        return self.get("meetings", {"year": year})
+
+    def get_sessions_for_meeting(self, meeting_key: int) -> list[dict[str, Any]]:
+        return self.get("sessions", {"meeting_key": meeting_key})
+
+    def get_sessions_for_year(self, year: int) -> list[dict[str, Any]]:
+        return self.get("sessions", {"year": year})
+
+    def get_session(self, year: int, country_name: str, session_name: str = "Race") -> dict[str, Any]:
+        """Return the matching session metadata dictionary."""
+        sessions = self.get(
+            "sessions",
+            {"year": year, "country_name": country_name, "session_name": session_name},
+        )
+        if not sessions:
+            raise ValueError(f"No session found for {year} {country_name} ({session_name})")
+        return sessions[0]
+
+    def get_drivers(self, session_key: int) -> list[dict[str, Any]]:
+        return self.get("drivers", {"session_key": session_key})
+
+    def get_stints(self, session_key: int, driver_number: int) -> list[dict[str, Any]]:
+        return self.get("stints", {"session_key": session_key, "driver_number": driver_number})
+
+    def get_laps(self, session_key: int, driver_number: int) -> list[dict[str, Any]]:
+        return self.get("laps", {"session_key": session_key, "driver_number": driver_number})
+
+    def get_race_control(self, session_key: int) -> list[dict[str, Any]]:
+        return self.get("race_control", {"session_key": session_key})
+
+    def get_car_data_window(
+        self,
+        session_key: int,
+        driver_number: int,
+        date_start: str,
+        date_end: str,
+    ) -> list[dict[str, Any]]:
+        return self.get(
+            "car_data",
+            params={"session_key": session_key, "driver_number": driver_number},
+            raw_filters=[f"date>={date_start}", f"date<{date_end}"],
+        )
+
+    def get_location_window(
+        self,
+        session_key: int,
+        driver_number: int,
+        date_start: str,
+        date_end: str,
+    ) -> list[dict[str, Any]]:
+        return self.get(
+            "location",
+            params={"session_key": session_key, "driver_number": driver_number},
+            raw_filters=[f"date>={date_start}", f"date<{date_end}"],
+        )
