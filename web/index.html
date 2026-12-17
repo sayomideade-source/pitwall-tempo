@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>PitWall Tempo — F1 Race Strategy, Tyre Degradation &amp; Telemetry Studio</title>
+<link rel="stylesheet" href="/static/css/styles.css" />
+<link rel="stylesheet" href="/static/css/components.css" />
+<script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+</head>
+<body>
+<header class="topbar">
+<div class="topbar-brand">
+<div class="brand-emblem" aria-hidden="true"><span class="emblem-stripe stripe-red"></span><span class="emblem-stripe stripe-cyan"></span></div>
+<div class="brand-copy">
+<div class="brand-title-row"><h1 class="brand-title">PitWall Tempo</h1><span class="brand-tag">PIT-WALL TELEMETRY &amp; STRATEGY</span></div>
+<p class="brand-session-subtitle" id="active-session-banner">Loading OpenF1 session data…</p>
+</div>
+</div>
+<nav class="view-switcher" role="tablist" aria-label="Workspace View Mode">
+<button type="button" class="view-tab active" data-view="easy" role="tab" aria-selected="true">Easy View</button>
+<button type="button" class="view-tab" data-view="combined" role="tab" aria-selected="false">Advanced View <span class="tab-count-pill" id="adv-lap-count-pill">0 laps</span></button>
+</nav>
+<div class="topbar-actions">
+<span class="status-indicator" id="global-status-pill" aria-live="polite">Ready</span>
+<button type="button" class="btn btn-ghost" id="theme-toggle" title="Toggle Theme"><span id="theme-toggle-icon" aria-hidden="true">☀</span><span id="theme-toggle-label">Light</span></button>
+<button type="button" class="btn btn-secondary" id="export-csv-btn" title="Download cleaned session laps CSV">Export CSV</button>
+<button type="button" class="btn btn-primary" id="share-link-btn" title="Copy deep-linked URL">Share Link</button>
+</div>
+</header>
+
+<div class="app-shell">
+<button type="button" class="btn btn-secondary btn-block mobile-controls-toggle" id="mobile-controls-toggle" aria-expanded="false" aria-controls="control-rail">⚙ Session, Drivers &amp; Cleaning Controls ▾</button>
+<aside class="control-rail is-mobile-collapsed" id="control-rail" aria-label="Session and Strategy Controls">
+<section class="rail-card">
+<div class="rail-card-header"><h2 class="rail-card-title">Session Selector</h2><span class="rail-badge" id="catalog-count-badge">2023–2026</span></div>
+<div class="form-group">
+<label for="year-select">Season</label>
+<select id="year-select" class="control-select">
+<option value="2026">2026 Season</option>
+<option value="2025">2025 Season</option>
+<option value="2024">2024 Season</option>
+<option value="2023" selected>2023 Season</option>
+</select>
+</div>
+<div class="form-group"><label for="event-select">Grand Prix</label><select id="event-select" class="control-select"><option value="">Loading events…</option></select></div>
+<div class="form-group"><label for="session-select">Session</label><select id="session-select" class="control-select"><option value="">Loading sessions…</option></select></div>
+</section>
+
+<section class="rail-card">
+<div class="rail-card-header">
+<h2 class="rail-card-title">Drivers</h2>
+<div class="rail-inline-actions">
+<span class="rail-meta" id="selected-drivers-count">0 selected</span>
+<button type="button" class="btn-link" id="reset-drivers-btn">Top 2</button>
+<button type="button" class="btn-link" id="clear-drivers-btn">Clear</button>
+</div>
+</div>
+<div class="teammate-legend-hint"><span class="line-sample solid"></span> Primary <span class="line-sample dashed"></span> Teammate #2</div>
+<div class="driver-grid" id="driver-grid" role="group" aria-label="Drivers"></div>
+<button type="button" class="btn btn-accent btn-block" id="compare-fastest-btn">⚡ Compare Fastest Laps</button>
+</section>
+
+<section class="rail-card" id="strategy-cleaning-card">
+<div class="rail-card-header"><h2 class="rail-card-title">Strategy &amp; Cleaning</h2></div>
+<div class="control-row-between">
+<label class="toggle-switch" for="fuel-toggle"><input type="checkbox" id="fuel-toggle" checked /><span class="toggle-track"></span><span class="toggle-text">Fuel Correction</span></label>
+<span class="mono-pill" id="fuel-value-label">0.060 s/lap</span>
+</div>
+<div class="slider-wrap">
+<input type="range" id="fuel-slider" min="0.000" max="0.100" step="0.005" value="0.060" aria-label="Fuel burn penalty s/lap" />
+<div class="slider-ticks"><span>0.000</span><span>0.050</span><span>0.100 s/lap</span></div>
+</div>
+<p class="rail-explain">Adjusts lap times for lighter fuel load as the car burns ~1.8 kg/lap.</p>
+<hr class="rail-divider" />
+<div class="control-row-between">
+<label class="toggle-switch" for="outliers-toggle"><input type="checkbox" id="outliers-toggle" /><span class="toggle-track"></span><span class="toggle-text">Show Excluded Laps</span></label>
+<span class="rail-hint" title="Interquartile Range statistical outliers, Safety Car/VSC, and pit laps">Outliers &amp; SC/Pit</span>
+</div>
+<hr class="rail-divider" />
+<div class="control-row-between">
+<label for="pit-loss-input" class="input-inline-label">Pit Loss (s)</label>
+<input type="number" id="pit-loss-input" class="control-number-input" min="5.0" max="60.0" step="0.5" value="23.0" />
+</div>
+<div class="cleaning-pill-container" id="cleaning-pill-container">
+<button type="button" class="cleaning-badge" id="cleaning-badge" aria-expanded="false" aria-controls="cleaning-breakdown"><span class="cleaning-dot"></span><span id="cleaning-badge-text">— / — clean laps kept</span><span class="cleaning-chevron">▾</span></button>
+<div class="cleaning-breakdown" id="cleaning-breakdown" role="region" aria-label="Lap exclusion breakdown"></div>
+</div>
+</section>
+</aside>
+
+<main class="workspace" id="main-workspace">
+<div class="error-banner hidden" id="error-banner" role="alert"><span id="error-banner-text"></span><button type="button" class="btn btn-sm btn-secondary" id="retry-load-btn">Retry</button></div>
+
+<section class="workspace-section" id="easy-workspace" aria-label="Easy View Summary">
+<article class="race-readout-card easy-readout-card" id="easy-readout-card" aria-live="polite">
+<div class="race-readout-top">
+<div class="race-readout-title-row"><span class="readout-eyebrow">RACE TAKEAWAY</span><span class="confidence-pill conf-med" id="easy-sample-pill">Analyzing…</span></div>
+<button type="button" class="btn btn-secondary btn-sm" id="easy-to-advanced-btn">Advanced View →</button>
+</div>
+<p class="race-readout-headline easy-headline" id="easy-headline">Loading race comparison…</p>
+<p class="easy-caveat" id="easy-caveat">Based on clean racing laps (excludes Lap 1, pit stops, and Safety Car laps). Fuel adjustment is an estimate (~0.060s/lap) and cannot separate traffic or track evolution.</p>
+</article>
+
+<div class="easy-metrics-grid" id="easy-metrics-grid">
+<div class="kpi-card easy-metric-card">
+<span class="kpi-label">Pace Difference (Est. vs Raw)</span>
+<strong class="kpi-value easy-metric-value" id="easy-metric-pace">—</strong>
+<span class="easy-metric-sub" id="easy-metric-pace-sub">Fuel adjustment is an estimate for lighter cars late in the race.</span>
+</div>
+<div class="kpi-card easy-metric-card">
+<span class="kpi-label">Clean Laps Compared</span>
+<strong class="kpi-value easy-metric-value" id="easy-metric-laps">—</strong>
+<span class="easy-metric-sub" id="easy-metric-laps-sub">Excludes Lap 1, pit in/out laps, Safety Car/VSC, and outliers.</span>
+</div>
+<div class="kpi-card easy-metric-card">
+<span class="kpi-label">Comparison Basis</span>
+<strong class="kpi-value easy-metric-value" id="easy-metric-basis">—</strong>
+<span class="easy-metric-sub" id="easy-metric-basis-sub">Matched race stint when both drivers have clean laps.</span>
+</div>
+</div>
+
+<article class="panel-card" id="easy-telemetry-card">
+<header class="panel-header">
+<div><h2 class="panel-title">⚡ Fastest-Lap Speed Comparison</h2><p class="panel-subtitle">25-Minisector Track Dominance &amp; Speed Trace • Full 7-channel telemetry is in Advanced View</p></div>
+<div class="panel-legend-pills"><span class="legend-chip chip-cyan" id="easy-lap-summary-chip">Fastest laps ready</span></div>
+</header>
+<div class="tel-hero-row">
+<div class="telemetry-lap-cards tel-hero-cards" id="easy-lap-pills">
+<div class="telemetry-empty-prompt"><span>Loading fastest-lap speed comparison…</span></div>
+</div>
+<div class="tel-hero-map tel-hero-map-clean">
+<div class="track-canvas-wrap track-canvas-hero"><canvas id="easy-track-map-canvas"></canvas></div>
+<div class="track-dominance-legend" id="easy-track-dominance-legend"></div>
+</div>
+</div>
+<div class="playback-bar gp-playback-bar easy-playback-bar">
+<div class="playback-controls">
+<button type="button" class="btn btn-primary btn-sm" id="easy-play-btn" aria-label="Play or pause">▶ Play</button>
+<button type="button" class="btn btn-ghost btn-sm" id="easy-reset-btn" aria-label="Reset">⟲ Reset</button>
+</div>
+<div class="playback-scrubber-wrap">
+<input type="range" id="easy-scrubber" min="0" max="100" step="0.4" value="0" aria-label="Easy view lap distance scrubber" />
+<span class="mono-pill" id="easy-distance-label">0:00.0 / —</span>
+</div>
+<div class="speed-group" role="group" aria-label="Playback Speed">
+<button type="button" class="speed-btn" data-speed="0.5">0.5x</button>
+<button type="button" class="speed-btn active" data-speed="1">1x</button>
+<button type="button" class="speed-btn" data-speed="2">2x</button>
+<button type="button" class="speed-btn" data-speed="4">4x</button>
+</div>
+</div>
+<div class="playback-live-readout easy-live-strip" id="easy-live-readout"><span class="muted-text">Press Play or drag slider to compare speed</span></div>
+<div class="tel-trace-card">
+<div class="tel-trace-top-row"><span class="tel-trace-label">Speed (km/h)</span><span class="tel-zoom-hint">⌖ Click and drag to zoom</span></div>
+<div class="tel-chart tel-chart-tall" id="easy-speed-chart"></div>
+</div>
+<div class="easy-telemetry-footer">
+<span>Want throttle, braking, gear, DRS, tyre trends, and pit-window models?</span>
+<button type="button" class="btn-link" id="easy-telemetry-to-advanced-btn">Open Advanced View →</button>
+</div>
+</article>
+</section>
+
+<section class="workspace-section" id="strategy-workspace" aria-label="Session and Strategy Workspace">
+<article class="race-readout-card" id="race-readout-banner" aria-live="polite">
+<div class="race-readout-top">
+<div class="race-readout-title-row"><span class="readout-eyebrow">KEY RACE TAKEAWAY</span><span class="confidence-pill conf-med" id="readout-confidence-pill">Analyzing…</span></div>
+<button type="button" class="btn-link" id="readout-guide-toggle" aria-expanded="false">Model details &amp; guide</button>
+</div>
+<p class="race-readout-headline" id="readout-headline">Loading session comparison…</p>
+<details id="readout-context-details" class="readout-context-details" open>
+<summary class="readout-context-summary"><span>Context, caveats &amp; data source</span><span class="matrix-toggle-hint">▾</span></summary>
+<p class="race-readout-detail" id="readout-detail">Fetching OpenF1 lap times, stints, and race-control events.</p>
+<div class="readout-limits-box" id="readout-limits-box">
+  <span><strong>What this shows:</strong> Clean-lap pace on a matched stint (excludes Lap 1, pit in/out, Safety Car / VSC, and 1.5×IQR outliers).</span>
+  <span><strong>What it can’t isolate:</strong> Traffic, track evolution, setup, or fuel-assumption error (0.060 s/lap default) — shifting the fuel slider changes both pace edge and trend slopes.</span>
+</div>
+<p class="race-readout-scope" id="readout-scope">Source: <a href="https://openf1.org" target="_blank" rel="noopener">OpenF1 API</a> (2023–2026) • Non-official estimates</p>
+</details>
+<div class="race-readout-guide hidden" id="readout-guide">
+<span><strong>Fuel Adjustment (0.060 s/lap default):</strong> Standard F1 rule of thumb (~1.8–2.0 kg/lap burn). Use the Strategy &amp; Cleaning slider to test sensitivity; raw edge is shown alongside.</span>
+<span><strong>Trend Fit vs. Tyre Wear:</strong> R² measures straight-line fit on clean laps (Strong fit = ≥8 laps &amp; active R² ≥ 0.45). It does not isolate tyre wear from traffic, track evolution, or fuel error.</span>
+<span><strong>Pit Payback &amp; Telemetry:</strong> Pit-window payback is an illustrative teaching aid. Fastest clean laps preload in Telemetry below.</span>
+</div>
+</article>
+</details>
+
+<details id="kpi-strip-details" class="section-details" open>
+<summary class="section-details-summary"><span>Key Session Metrics (5)</span><span class="matrix-toggle-hint">▾</span></summary>
+<div class="kpi-strip" id="strategy-kpi-strip">
+<div class="kpi-card"><span class="kpi-label">Clean Driver-Laps</span><strong class="kpi-value" id="kpi-clean-laps">—</strong></div>
+<div class="kpi-card"><span class="kpi-label">Fuel Adjustment</span><strong class="kpi-value" id="kpi-fuel-model">Fuel-Adj (0.060 s/lap)</strong></div>
+<div class="kpi-card"><span class="kpi-label">Safety Car / VSC Laps</span><strong class="kpi-value" id="kpi-neutralized">—</strong></div>
+<div class="kpi-card"><span class="kpi-label">Best Sector Composite</span><strong class="kpi-value" id="kpi-best-ideal">—</strong></div>
+<div class="kpi-card"><span class="kpi-label">Lowest Pace Trend (Est.)</span><strong class="kpi-value" id="kpi-lowest-deg">—</strong></div>
+</div>
+</details>
+
+<div class="charts-two-col">
+<article class="panel-card">
+<header class="panel-header">
+<div><h2 class="panel-title">Race Pace &amp; Track Status</h2><p class="panel-subtitle" id="race-pace-subtitle">Fuel-corrected lap times (m:ss.SSS) • Drag or use slider to zoom</p></div>
+<div class="panel-legend-pills"><span class="legend-chip chip-amber">Safety Car / VSC (Slowed)</span><span class="legend-chip chip-muted">× Outlier / Flagged</span></div>
+</header>
+<div class="chart-box chart-pace" id="race-pace-chart"></div>
+</article>
+<article class="panel-card">
+<header class="panel-header">
+<div><h2 class="panel-title">Pit-Wall Cumulative Race Trace</h2><p class="panel-subtitle">Time delta vs comparison mean pace (s) • Higher = Ahead on track</p></div>
+<div class="panel-legend-pills"><span class="legend-chip chip-cyan">▲ Pit Stop</span></div>
+</header>
+<div class="chart-box chart-trace" id="race-trace-chart"></div>
+</article>
+</div>
+
+<article class="panel-card">
+<details id="deg-studio-details" class="matrix-details" open>
+<summary class="panel-header matrix-summary">
+<div><h2 class="panel-title">Tyre Degradation &amp; Pit-Window Studio</h2><p class="panel-subtitle" id="degradation-subtitle">Clean-lap pace vs. tyre age with straight-line trend (OLS) &amp; fit score (R²)</p></div>
+<div class="panel-legend-pills"><span class="compound-pill compound-soft">S</span><span class="compound-pill compound-medium">M</span><span class="compound-pill compound-hard">H</span><span class="compound-pill compound-inter">I</span><span class="compound-pill compound-wet">W</span><span class="matrix-toggle-hint">▾</span></div>
+</summary>
+<div class="deg-studio-grid">
+<div class="deg-chart-col"><div class="chart-box chart-deg" id="degradation-chart"></div></div>
+<div class="deg-tables-col">
+<div class="subtable-block">
+<div class="subtable-header"><h3 class="subtable-title">Stint Pace Trend Estimates</h3><span class="subtable-badge" id="active-slope-mode-badge">Active: Fuel-Corrected</span></div>
+<p class="subtable-note"><strong>OLS</strong> = straight-line average pace trend across clean laps (excludes Lap 1, pit in/out, Safety Car / VSC, and statistical outliers). <strong>R²</strong> (0–1) = how closely laps follow that line (higher = less scatter; Strong: n ≥ 8 &amp; R² ≥ 0.45, not proof of pure tyre wear).</p>
+<div class="table-scroll">
+<table class="data-table" id="degradation-table">
+<thead><tr><th>Driver</th><th>Stint</th><th>Comp</th><th>Laps (Age)</th><th id="th-raw-deg">Raw (s/lap)</th><th id="th-raw-r2">Raw R²</th><th id="th-fuel-deg">Fuel (s/lap)</th><th id="th-fuel-r2">Fuel R²</th><th id="th-deg-conf">Fit (Fuel R²)</th></tr></thead>
+<tbody id="degradation-tbody"><tr><td colspan="9" class="empty-cell">Loading stint regression models…</td></tr></tbody>
+</table>
+</div>
+</div>
+<div class="subtable-block">
+<div class="subtable-header"><h3 class="subtable-title">Best-Sector Composite Benchmark (S1 + S2 + S3)</h3></div>
+<p class="subtable-note">Constructed benchmark summing each driver's fastest individual sectors across all timed laps; spread vs. best lap may reflect different laps or fuel loads.</p>
+<div class="table-scroll">
+<table class="data-table" id="ideal-laps-table">
+<thead><tr><th>Driver</th><th>Best S1</th><th>Best S2</th><th>Best S3</th><th>Best Lap</th><th>Theoretical Composite</th><th>Gap to Best Lap</th></tr></thead>
+<tbody id="ideal-laps-tbody"><tr><td colspan="7" class="empty-cell">Loading sector splits…</td></tr></tbody>
+</table>
+</div>
+</div>
+<div class="subtable-block">
+<div class="subtable-header"><h3 class="subtable-title">Pit-Window Crossover &amp; Est. Payback (Teaching Aid)</h3><span class="subtable-badge" id="pit-loss-badge">Pit Loss: 23.0s</span></div>
+<p class="subtable-note"><strong>Illustrative model only (not a pit call):</strong> Assumes constant old-tyre trend &amp; fresh-tyre delta; ignores traffic, Safety Car / VSC, and tyre warm-up. Rounded to whole laps.</p>
+<div class="table-scroll">
+<table class="data-table" id="pit-crossover-table">
+<thead><tr><th>Driver</th><th>Stint Transition</th><th>Pit Lap</th><th>Old Trend</th><th>Fresh Adv.</th><th>Pit Loss</th><th>Est. Payback (Model)</th><th>Model Caveat</th></tr></thead>
+<tbody id="pit-crossover-tbody"><tr><td colspan="8" class="empty-cell">Loading pit crossover transitions…</td></tr></tbody>
+</table>
+</div>
+</div>
+</div>
+</div>
+</details>
+</article>
+
+<article class="panel-card">
+<details id="lap-matrix-details" class="matrix-details" open>
+<summary class="panel-header matrix-summary">
+<div><h2 class="panel-title">Sticky Lap, Sector &amp; Compound Matrix</h2><p class="panel-subtitle">Pinned left driver column • Hover for S1/S2/S3 splits • Click any cell to toggle (✓) into Telemetry</p></div>
+<div class="panel-legend-pills"><span class="legend-chip chip-emerald" id="matrix-selected-count">0 laps in Telemetry</span><span class="matrix-toggle-hint">▾</span></div>
+</summary>
+<div class="lap-matrix-scroll" id="lap-matrix-scroll">
+<table class="lap-matrix-table" id="lap-matrix-table">
+<thead id="lap-matrix-thead"></thead>
+<tbody id="lap-matrix-tbody"><tr><td class="empty-cell">Loading lap matrix…</td></tr></tbody>
+</table>
+</div>
+</details>
+</article>
+</section>
+
+<section class="workspace-section" id="telemetry-workspace" aria-label="Telemetry Studio">
+<article class="panel-card telemetry-master-card">
+<header class="panel-header">
+<div><h2 class="panel-title">Distance-Aligned Telemetry &amp; 25-Minisector Track Dominance Studio</h2><p class="panel-subtitle">7 synchronized channels (0%–100% lap distance) • High-DPI circuit dominance &amp; live playback</p></div>
+<div class="panel-header-actions">
+<button type="button" class="btn btn-accent btn-sm" id="telemetry-fastest-cta">⚡ Load Fastest Laps</button>
+<button type="button" class="btn btn-ghost btn-sm" id="telemetry-clear-btn">Clear Laps</button>
+</div>
+</header>
+<div class="tel-hero-row">
+<div class="telemetry-lap-cards tel-hero-cards" id="telemetry-lap-cards">
+<div class="telemetry-empty-prompt"><span>Loading fastest-lap telemetry comparison…</span></div>
+</div>
+<div class="tel-hero-map">
+<div class="track-map-header"><h3 class="subtable-title">25-Minisector Track Dominance</h3><span class="subtable-badge" id="track-map-status-badge">Awaiting Laps</span></div>
+<p class="subtable-note">Splits the lap into 25 equal distance slices (4% each) and colors each segment by whichever driver was fastest through it.</p>
+<div class="track-canvas-wrap track-canvas-hero" id="track-canvas-wrap"><canvas id="track-map-canvas"></canvas></div>
+<div class="track-dominance-legend" id="track-dominance-legend"></div>
+</div>
+</div>
+<div class="playback-bar gp-playback-bar" id="telemetry-playback-bar">
+<div class="playback-controls">
+<button type="button" class="btn btn-primary btn-sm" id="playback-play-btn">▶ Play</button>
+<button type="button" class="btn btn-ghost btn-sm" id="playback-reset-btn">⟲ Reset</button>
+</div>
+<div class="playback-scrubber-wrap">
+<input type="range" id="playback-scrubber" min="0" max="100" step="0.4" value="0" aria-label="Lap distance scrubber" />
+<span class="mono-pill" id="playback-distance-label">0:00.0 / —</span>
+</div>
+<div class="speed-group" role="group" aria-label="Playback Speed">
+<button type="button" class="speed-btn" data-speed="0.5">0.5x</button>
+<button type="button" class="speed-btn active" data-speed="1">1x</button>
+<button type="button" class="speed-btn" data-speed="2">2x</button>
+<button type="button" class="speed-btn" data-speed="4">4x</button>
+</div>
+</div>
+<div class="playback-live-readout easy-live-strip" id="playback-live-readout"><span class="muted-text">Scrub or press Play to inspect live telemetry</span></div>
+<div class="telemetry-traces-stack" id="telemetry-traces-stack">
+<div class="tel-trace-card"><div class="tel-trace-top-row"><span class="tel-trace-label">Speed (km/h)</span><span class="tel-zoom-hint">⌖ Click and drag to zoom</span></div><div class="tel-chart tel-chart-tall" id="tel-chart-speed"></div></div>
+<div class="tel-trace-card"><div class="tel-trace-label">Delta to Reference (s)</div><div class="tel-chart tel-chart-med" id="tel-chart-delta"></div></div>
+<div class="tel-trace-card"><div class="tel-trace-label">Throttle (%)</div><div class="tel-chart tel-chart-med" id="tel-chart-throttle"></div></div>
+<div class="tel-trace-card"><div class="tel-trace-label">Brake (ON/OFF)</div><div class="tel-chart tel-chart-short" id="tel-chart-brake"></div></div>
+<div class="tel-trace-card"><div class="tel-trace-label">Gear (1-8)</div><div class="tel-chart tel-chart-short" id="tel-chart-gear"></div></div>
+<div class="tel-trace-card"><div class="tel-trace-label">RPM (rpm)</div><div class="tel-chart tel-chart-med" id="tel-chart-rpm"></div></div>
+<div class="tel-trace-card"><div class="tel-trace-label">DRS (ON/OFF)</div><div class="tel-chart tel-chart-short" id="tel-chart-drs"></div></div>
+</div>
+</article>
+</section>
+<footer class="provenance-footer">
+<span><strong>Data &amp; Method:</strong> Live/historical timing, stints, and ~3.7 Hz car telemetry from <a href="https://openf1.org" target="_blank" rel="noopener">OpenF1 API</a> (2023–2026), interpolated to 250 normalized lap-distance points. Channels: Speed (km/h), Throttle (0–100%), Brake (ON/OFF), Gear (1–8), RPM, DRS (ON/OFF). All fuel adjustments and pit-payback estimates are non-official analytical models.</span>
+</footer>
+</main>
+</div>
+
+<div class="floating-tooltip hidden" id="matrix-tooltip" role="tooltip"></div>
+<div class="toast-container" id="toast-container" aria-live="polite"></div>
+<script type="module" src="/static/js/app.js"></script>
+</body>
+</html>
