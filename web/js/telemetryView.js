@@ -224,6 +224,7 @@ export class TelemetryStudioController {
   }
 
   updateReadout(pct) {
+    const laps = store.state.telemetry?.laps || [];
     if (!laps.length) {
       if (this.els.playbackLiveReadout) this.els.playbackLiveReadout.innerHTML = '<span class="muted-text">Scrub or press Play to inspect live telemetry channels</span>';
       if (this.els.easyLiveReadout) this.els.easyLiveReadout.innerHTML = '<span class="muted-text">Press Play or drag slider to compare speed</span>';
