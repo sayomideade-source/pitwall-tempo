@@ -1,12 +1,13 @@
 :root, [data-theme="dark"] {
-  --bg-canvas: #0b0e14; --bg-surface: #121722; --bg-elevated: #181f2e;
-  --bg-hover: #1f283b; --bg-sticky: #141a27;
-  --border-subtle: #20293a; --border-strong: #2e3b52;
-  --text-primary: #f1f5f9; --text-secondary: #94a3b8; --text-muted: #64748b;
-  --accent-red: #e11d48; --accent-cyan: #06b6d4; --accent-emerald: #10b981;
+  --bg-canvas: #181818; --bg-surface: #222222; --bg-elevated: #303030;
+  --bg-hover: #2c2c2c; --bg-sticky: #1d1d1d;
+  --border-subtle: #303030; --border-strong: #444444;
+  --text-primary: #ffffff; --text-secondary: #b0b0b0; --text-muted: #767676;
+  --accent-primary: #da291c; --accent-primary-hover: #b01e0a;
+  --accent-red: #da291c; --accent-cyan: #06b6d4; --accent-emerald: #10b981;
   --accent-amber: #f59e0b; --accent-purple: #a855f7;
-  --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.35);
-  --shadow-sticky: 6px 0 14px rgba(0, 0, 0, 0.45);
+  --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-sticky: 6px 0 14px rgba(0, 0, 0, 0.55);
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
 }
@@ -50,13 +51,13 @@ html, body {
 .status-indicator { font-family: var(--font-mono); font-size: 11px; padding: 4px 9px; border-radius: 999px; background: var(--bg-elevated); border: 1px solid var(--border-subtle); color: var(--text-secondary); white-space: nowrap; }
 .status-indicator.is-loading { color: var(--accent-cyan); border-color: rgba(6, 182, 212, 0.4); }
 
-.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 12px; border-radius: 6px; font-family: inherit; font-size: 12px; font-weight: 600; cursor: pointer; border: 1px solid transparent; transition: all 0.15s ease; white-space: nowrap; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 14px; border-radius: 2px; font-family: inherit; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; cursor: pointer; border: 1px solid transparent; transition: all 0.15s ease; white-space: nowrap; }
 .btn-sm { padding: 4px 10px; font-size: 11.5px; }
 .btn-block { width: 100%; padding: 8px 12px; }
-.btn-primary { background: var(--accent-cyan); color: #ffffff; }
-.btn-primary:hover { filter: brightness(1.08); }
-.btn-accent { background: linear-gradient(135deg, #e11d48, #be123c); color: #ffffff; border-color: rgba(255, 255, 255, 0.12); }
-.btn-accent:hover { filter: brightness(1.1); }
+.btn-primary { background: var(--accent-primary, #da291c); color: #ffffff; }
+.btn-primary:hover { background: var(--accent-primary-hover, #b01e0a); }
+.btn-accent { background: var(--accent-primary, #da291c); color: #ffffff; border-color: rgba(255, 255, 255, 0.14); }
+.btn-accent:hover { background: var(--accent-primary-hover, #b01e0a); }
 .btn-secondary { background: var(--bg-elevated); color: var(--text-primary); border-color: var(--border-strong); }
 .btn-secondary:hover { background: var(--bg-hover); }
 .btn-ghost { background: transparent; color: var(--text-secondary); border-color: var(--border-subtle); }
