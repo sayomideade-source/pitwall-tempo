@@ -344,15 +344,21 @@
   border: 1px solid var(--border-subtle);
   border-radius: 9px;
   padding: 10px 12px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 .tel-hero-map-clean {
   background: transparent;
   border: none;
   padding: 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
-.tel-hero-map-clean .track-canvas-wrap { background: transparent; border: none; }
-.track-canvas-hero { height: 310px !important; }
-@media (max-width: 720px) { .track-canvas-hero { height: 240px !important; } }
+.tel-hero-map-clean .track-canvas-wrap { background: transparent; border: none; max-width: 100%; overflow: hidden; }
+.track-canvas-hero { height: 310px !important; max-width: 100%; }
+@media (max-width: 720px) { .track-canvas-hero { height: 240px !important; max-width: 100%; } }
 #easy-distance-label, #playback-distance-label { white-space: nowrap; flex-shrink: 0; }
 .gp-playback-bar {
   grid-template-columns: auto minmax(0, 1fr) auto !important;
