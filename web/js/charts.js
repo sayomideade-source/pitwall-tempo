@@ -1,4 +1,5 @@
 import { formatLapTime, formatSignedDelta, formatExcludeReason, getCompoundMeta, normalizeHexColor } from './state.js';
+import { escapeHtml } from './strategyView.js';
 
 const CROSS_PATH = 'path://M-6,-4.4 L-4.4,-6 L0,-1.6 L4.4,-6 L6,-4.4 L1.6,0 L6,4.4 L4.4,6 L0,1.6 L-4.4,6 L-6,4.4 L-1.6,0 Z';
 const mono = 'font-family:monospace;';
@@ -134,8 +135,8 @@ export class StrategyChartsManager {
           const m = p.data?.meta;
           if (!m) continue;
           const y = p.data.value[1];
-          const tag = m.is_clean ? '' : ` [${formatExcludeReason(m.exclude_reason)} (${m.exclude_reason})]`;
-          out.push(monoRow(`${p.marker}<strong>${m.driver_code}</strong> (${getCompoundMeta(m.compound).short} • ${m.tyre_age ?? 0}L)${tag}`, `${formatLapTime(y)} (${y.toFixed(3)}s)`));
+          const tag = m.is_clean ? '' : ` [${escapeHtml(formatExcludeReason(m.exclude_reason))} (${escapeHtml(m.exclude_reason)})]`;
+          out.push(monoRow(`${p.marker}<strong>${escapeHtml(m.driver_code)}</strong> (${getCompoundMeta(m.compound).short} • ${m.tyre_age ?? 0}L)${tag}`, `${formatLapTime(y)} (${y.toFixed(3)}s)`));
         }
         return out.join('');
       }),
@@ -179,7 +180,7 @@ export class StrategyChartsManager {
         for (const p of rows) {
           const m = p.data.meta;
           const pTag = m.is_pit_in_lap ? ' [PIT IN]' : m.is_pit_out_lap ? ' [PIT OUT]' : '';
-          out.push(monoRow(`${p.marker}<strong>${m.driver_code}</strong>${pTag}`, formatSignedDelta(p.data.value[1], 2)));
+          out.push(monoRow(`${p.marker}<strong>${escapeHtml(m.driver_code)}</strong>${pTag}`, formatSignedDelta(p.data.value[1], 2)));
         }
         return out.join('');
       }),
@@ -229,11 +230,11 @@ export class StrategyChartsManager {
       animationDuration: 260, grid: { left: 84, right: 18, top: 40, bottom: 42 },
       legend: makeLegend(pal, 84, 18, { data: series.filter((s) => s.type === 'scatter').map((s) => s.name) }),
       tooltip: makeTip(pal, 'item', (p) => {
-        if (p.data?.ols) return `<div style="${mono}"><strong>${p.data.ols.label} OLS</strong><br/>Slope: <strong>${p.data.ols.slope > 0 ? '+' : ''}${Number(p.data.ols.slope).toFixed(3)} s/lap</strong> • R²: <strong>${Number(p.data.ols.r2).toFixed(3)}</strong></div>`;
+        if (p.data?.ols) return `<div style="${mono}"><strong>${escapeHtml(p.data.ols.label)} OLS</strong><br/>Slope: <strong>${p.data.ols.slope > 0 ? '+' : ''}${Number(p.data.ols.slope).toFixed(3)} s/lap</strong> • R²: <strong>${Number(p.data.ols.r2).toFixed(3)}</strong></div>`;
         const m = p.data?.meta;
         if (!m) return '';
         const y = p.data.value[1];
-        return `<div style="${mono}"><strong>${m.driver_code} • S${m.stint_number} (${getCompoundMeta(m.compound).label})</strong><br/>L${m.lap_number} • Age: <strong>${m.tyre_age}L</strong> • <strong>${formatLapTime(y)} (${y.toFixed(3)}s)</strong></div>`;
+        return `<div style="${mono}"><strong>${escapeHtml(m.driver_code)} • S${m.stint_number} (${getCompoundMeta(m.compound).label})</strong><br/>L${m.lap_number} • Age: <strong>${m.tyre_age}L</strong> • <strong>${formatLapTime(y)} (${y.toFixed(3)}s)</strong></div>`;
       }),
       xAxis: makeAxis(pal, { name: 'Tyre Age (Laps)', nameLocation: 'middle', nameGap: 25, min: 0, minInterval: 1 }),
       yAxis: yPaceAxis(pal, fuelCorrectionEnabled ? 'Fuel-Corr Pace' : 'Raw Pace'),

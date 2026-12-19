@@ -22,8 +22,8 @@ def test_raw_filters_preserve_literal_comparison_operators(tmp_path):
 
     assert res == [{"speed": 305}]
     called_url = client.session.get.call_args[0][0]
-    assert "date>=2026-12-06T13:17:23+00:00" in called_url
-    assert "date<2026-12-06T13:18:51+00:00" in called_url
+    assert "date>=2026-12-06T13%3A17%3A23%2B00%3A00" in called_url
+    assert "date<2026-12-06T13%3A18%3A51%2B00%3A00" in called_url
     assert "%3E" not in called_url and "%3C" not in called_url
 
 
@@ -68,8 +68,8 @@ def test_get_sessions_for_year_and_location_window(tmp_path):
     assert locs == [{"x": 120.0, "y": -45.0}]
     loc_url = client.session.get.call_args_list[1][0][0]
     assert "/location?" in loc_url
-    assert "date>=2023-03-05T15:10:00+00:00" in loc_url
-    assert "date<2023-03-05T15:11:38+00:00" in loc_url
+    assert "date>=2023-03-05T15%3A10%3A00%2B00%3A00" in loc_url
+    assert "date<2023-03-05T15%3A11%3A38%2B00%3A00" in loc_url
 
 
 def test_vercel_env_redirects_default_cache_to_tempdir_and_survives_readonly_oserror(

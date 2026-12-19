@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import math
+import os
 from pathlib import Path
+import re
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Path as PathParam, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 import pandas as pd
+import requests
 
 from src.analysis import (
     apply_fuel_correction,
@@ -59,7 +62,7 @@ LAP_OUTPUT_COLUMNS = [
 def _normalize_hex_colour(raw_colour: Any) -> tuple[str, bool]:
     """Normalize an OpenF1 team_colour value to `#RRGGBB` and flag if raw colour existed."""
     cleaned = str(raw_colour or "").strip().lstrip("#").upper()
-    if not cleaned:
+    if not re.fullmatch(r"[0-9A-F]{6}", cleaned):
         return FALLBACK_TEAM_COLOUR, False
     return f"#{cleaned}", True
 
@@ -86,7 +89,8 @@ def _build_session_drivers(client: OpenF1Client, session_key: int) -> list[dict[
 
     for d in ordered_raw:
         drv_num = int(d["driver_number"])
-        driver_code = str(d.get("name_acronym") or d.get("driver_code") or drv_num)
+        raw_code = str(d.get("name_acronym") or d.get("driver_code") or drv_num).strip().upper()
+        driver_code = raw_code if re.fullmatch(r"[A-Z0-9]{1,4}", raw_code) else str(drv_num)
         full_name = str(d.get("full_name") or driver_code)
         team_name = str(d.get("team_name") or "Unknown Team").strip() or "Unknown Team"
         team_key = team_name.lower() if d.get("team_name") else ""
@@ -132,14 +136,19 @@ def _parse_driver_numbers(drivers_param: str) -> list[int]:
                 status_code=400,
                 detail=f"Invalid driver number '{token}' in 'drivers' parameter.",
             ) from exc
-        if drv_num <= 0:
+        if drv_num < 1 or drv_num > 99:
             raise HTTPException(
                 status_code=400,
-                detail=f"Driver number must be positive, got '{drv_num}'.",
+                detail=f"Driver number must be between 1 and 99, got '{drv_num}'.",
             )
         if drv_num not in seen:
             seen.add(drv_num)
             result.append(drv_num)
+            if len(result) > 20:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Too many drivers requested (maximum 20).",
+                )
 
     return result
 
@@ -168,15 +177,20 @@ def _parse_lap_pairs(laps_param: str) -> list[tuple[int, int]]:
                 detail=f"Non-integer driver:lap token '{token}'. Expected 'driver:lap' (e.g. '14:36').",
             ) from exc
 
-        if drv_num <= 0 or lap_num <= 0:
+        if drv_num < 1 or drv_num > 99 or lap_num < 1 or lap_num > 120:
             raise HTTPException(
                 status_code=400,
-                detail=f"Driver and lap numbers must be positive in '{token}'.",
+                detail=f"Out-of-range driver:lap token '{token}'. Driver must be 1-99 and lap 1-120.",
             )
         pair = (drv_num, lap_num)
         if pair not in seen:
             seen.add(pair)
             pairs.append(pair)
+            if len(pairs) > 6:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Too many lap pairs requested (maximum 6).",
+                )
 
     return pairs
 
@@ -316,11 +330,34 @@ def create_app(
     api_client = client if client is not None else OpenF1Client(cache_dir=DEFAULT_CACHE_DIR)
     resolved_web_dir = Path(web_dir) if web_dir is not None else DEFAULT_WEB_DIR
 
+    is_vercel = bool(os.environ.get("VERCEL"))
     application = FastAPI(
         title="PitWall Tempo API",
         description="F1 Race Pace, Tyre Degradation & Distance-Aligned Telemetry API (OpenF1)",
         version="1.0.0",
+        docs_url=None if is_vercel else "/docs",
+        redoc_url=None if is_vercel else "/redoc",
+        openapi_url=None if is_vercel else "/openapi.json",
     )
+
+    @application.middleware("http")
+    async def add_security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; "
+            "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
+            "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        return response
+
+    @application.exception_handler(requests.HTTPError)
+    async def upstream_http_error_handler(request: Request, exc: requests.HTTPError) -> JSONResponse:
+        return JSONResponse(status_code=502, content={"detail": "Upstream data source unavailable"})
+
+    api_cache_headers = {"Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400"}
 
     @application.get("/api/catalog")
     def get_catalog(year: int = Query(2023, ge=2023, le=2030)) -> JSONResponse:
@@ -360,18 +397,22 @@ def create_app(
             )
         )
 
-        return JSONResponse(content=sanitize_records({"year": int(year), "events": events}))
+        return JSONResponse(
+            content=sanitize_records({"year": int(year), "events": events}),
+            headers=api_cache_headers,
+        )
 
     @application.get("/api/sessions/{session_key}/drivers")
-    def get_session_drivers(session_key: int) -> JSONResponse:
+    def get_session_drivers(session_key: int = PathParam(..., ge=1)) -> JSONResponse:
         drivers = _build_session_drivers(api_client, session_key)
         return JSONResponse(
-            content=sanitize_records({"session_key": int(session_key), "drivers": drivers})
+            content=sanitize_records({"session_key": int(session_key), "drivers": drivers}),
+            headers=api_cache_headers,
         )
 
     @application.get("/api/sessions/{session_key}/analysis")
     def get_session_analysis(
-        session_key: int,
+        session_key: int = PathParam(..., ge=1),
         drivers: str = Query(..., description="Comma-separated driver numbers, e.g. 14,55"),
         fuel_effect: float = Query(0.06, ge=0.0, le=0.5),
         iqr_k: float = Query(1.5, gt=0.0, le=10.0),
@@ -380,6 +421,12 @@ def create_app(
         driver_numbers = _parse_driver_numbers(drivers)
         roster = _build_session_drivers(api_client, session_key)
         roster_by_num = {int(d["driver_number"]): d for d in roster}
+        unknown_drivers = [d for d in driver_numbers if d not in roster_by_num]
+        if unknown_drivers:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unknown driver number(s) for session {session_key}: {', '.join(map(str, unknown_drivers))}",
+            )
 
         race_control = api_client.get_race_control(session_key) or []
         neutralized_set = get_neutralized_laps(race_control)
@@ -515,16 +562,22 @@ def create_app(
             "ideal_laps": ideal_laps,
             "pit_crossovers": pit_crossovers,
         }
-        return JSONResponse(content=sanitize_records(payload))
+        return JSONResponse(content=sanitize_records(payload), headers=api_cache_headers)
 
     @application.get("/api/sessions/{session_key}/telemetry")
     def get_session_telemetry(
-        session_key: int,
+        session_key: int = PathParam(..., ge=1),
         laps: str = Query(..., description="Comma-separated driver:lap pairs, e.g. 14:36,55:37"),
     ) -> JSONResponse:
         lap_pairs = _parse_lap_pairs(laps)
         roster = _build_session_drivers(api_client, session_key)
         roster_by_num = {int(d["driver_number"]): d for d in roster}
+        unknown_drivers = sorted({drv_num for drv_num, _ in lap_pairs if drv_num not in roster_by_num})
+        if unknown_drivers:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unknown driver number(s) for session {session_key}: {', '.join(map(str, unknown_drivers))}",
+            )
 
         laps_cache: dict[int, list[dict[str, Any]]] = {}
         stints_cache: dict[int, list[dict[str, Any]]] = {}
@@ -610,7 +663,8 @@ def create_app(
 
         compared = compare_telemetry_laps(aligned_laps)
         return JSONResponse(
-            content=sanitize_records({"session_key": int(session_key), **compared})
+            content=sanitize_records({"session_key": int(session_key), **compared}),
+            headers=api_cache_headers,
         )
 
     @application.get("/", response_model=None)

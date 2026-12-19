@@ -3,6 +3,7 @@
  */
 
 import { normalizeHexColor } from './state.js';
+import { escapeHtml } from './strategyView.js';
 
 function interpolateAtPct(arr, pct) {
   if (!Array.isArray(arr) || arr.length === 0) return null;
@@ -281,7 +282,7 @@ export class TrackDominanceMap {
         const label = lapObj ? `${lapObj.driver_code} L${lapObj.lap_number}` : winId;
         return `<div class="dominance-seg-cell" style="background:${col};" title="Mini-Sector ${
           idx + 1
-        }: ${label}"></div>`;
+        }: ${escapeHtml(label)}"></div>`;
       })
       .join('');
 
@@ -295,7 +296,7 @@ export class TrackDominanceMap {
           `<div class="dominance-summary-row">` +
           `<span style="display:inline-flex;align-items:center;gap:6px;">` +
           `<span class="live-dot" style="background:${col};"></span>` +
-          `<strong>${lap.driver_code}</strong> L${lap.lap_number}` +
+          `<strong>${escapeHtml(lap.driver_code)}</strong> L${lap.lap_number}` +
           `</span>` +
           `<span><strong>${wins}/${totalSegs}</strong> sectors (${pct}%)</span>` +
           `</div>`

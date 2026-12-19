@@ -4,6 +4,7 @@
  */
 
 import { formatSignedDelta, normalizeHexColor } from './state.js';
+import { escapeHtml } from './strategyView.js';
 import { TELEMETRY_CHANNELS, getThemePalette } from './charts.js';
 
 export class TelemetryChartsManager {
@@ -212,7 +213,7 @@ export class TelemetryChartsManager {
                 }
                 lines.push(
                   `<div style="display:flex;justify-content:space-between;gap:12px;font-family:monospace;">` +
-                    `<span>${p.marker}${p.seriesName}</span><strong>${formatted}</strong></div>`
+                    `<span>${p.marker}${escapeHtml(p.seriesName)}</span><strong>${formatted}</strong></div>`
                 );
               }
               return lines.join('');

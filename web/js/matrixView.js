@@ -182,7 +182,8 @@ export function exportCleanedCsv(showToast) {
 
   const csvEscape = (val) => {
     if (val === null || val === undefined) return '';
-    const s = String(val);
+    let s = String(val);
+    if (/^[=+\-@]/.test(s)) s = `'${s}`;
     return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
 

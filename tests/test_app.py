@@ -352,3 +352,66 @@ def test_root_serves_pitwall_tempo_ui_with_sticky_matrix_and_7_telemetry_channel
     assert "RPM (%)" not in charts_js.text
     assert "DRS" in charts_js.text
 
+
+def test_endpoint_bounds_and_unknown_driver_400():
+    client = TestClient(create_app(StubOpenF1Client()))
+
+    # >20 drivers rejected
+    too_many = ",".join(str(i) for i in range(1, 22))
+    assert client.get(f"/api/sessions/7953/analysis?drivers={too_many}").status_code == 400
+    # driver > 99 rejected
+    assert client.get("/api/sessions/7953/analysis?drivers=100").status_code == 400
+    # >6 lap pairs rejected
+    too_many_laps = ",".join(f"14:{i}" for i in range(1, 8))
+    assert client.get(f"/api/sessions/7953/telemetry?laps={too_many_laps}").status_code == 400
+    # lap > 120 rejected
+    assert client.get("/api/sessions/7953/telemetry?laps=14:121").status_code == 400
+    # session_key < 1 rejected
+    assert client.get("/api/sessions/0/drivers").status_code == 422
+
+    # Unknown driver returns 400 listing it
+    r_unk = client.get("/api/sessions/7953/analysis?drivers=14,99")
+    assert r_unk.status_code == 400
+    assert "99" in r_unk.json()["detail"]
+
+    r_tel_unk = client.get("/api/sessions/7953/telemetry?laps=99:10")
+    assert r_tel_unk.status_code == 400
+    assert "99" in r_tel_unk.json()["detail"]
+
+
+def test_security_headers_and_cache_control():
+    client = TestClient(create_app(StubOpenF1Client()))
+    res = client.get("/api/catalog?year=2023")
+    assert res.status_code == 200
+    assert "default-src 'self'" in res.headers.get("Content-Security-Policy", "")
+    assert res.headers.get("X-Content-Type-Options") == "nosniff"
+    assert res.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
+    assert res.headers.get("Permissions-Policy") == "camera=(), microphone=(), geolocation=()"
+    assert res.headers.get("Cache-Control") == "public, s-maxage=3600, stale-while-revalidate=86400"
+
+
+def test_docs_disabled_when_vercel_set(monkeypatch):
+    monkeypatch.setenv("VERCEL", "1")
+    client = TestClient(create_app(StubOpenF1Client()))
+    assert client.get("/docs").status_code == 404
+    assert client.get("/redoc").status_code == 404
+    assert client.get("/openapi.json").status_code == 404
+
+
+def test_colour_and_driver_code_validation():
+    class BadMetaClient(StubOpenF1Client):
+        def get_drivers(self, session_key: int):
+            return [
+                {"driver_number": 14, "name_acronym": "<script>", "team_colour": "zzzzzz", "team_name": "Test"},
+                {"driver_number": 55, "name_acronym": "SAI", "team_colour": "da291c", "team_name": "Test2"},
+            ]
+
+    client = TestClient(create_app(BadMetaClient()))
+    res = client.get("/api/sessions/7953/drivers")
+    assert res.status_code == 200
+    drivers = {d["driver_number"]: d for d in res.json()["drivers"]}
+    assert drivers[14]["driver_code"] == "14"
+    assert drivers[14]["team_colour"] == "#64748B"
+    assert drivers[55]["driver_code"] == "SAI"
+    assert drivers[55]["team_colour"] == "#DA291C"
+

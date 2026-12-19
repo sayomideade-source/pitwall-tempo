@@ -85,7 +85,14 @@ class OpenF1Client:
         if params:
             query_parts.append(urllib.parse.urlencode(sorted(params.items())))
         if cleaned_filters:
-            query_parts.extend(cleaned_filters)
+            for flt in cleaned_filters:
+                for op in (">=", "<=", ">", "<", "="):
+                    if op in flt:
+                        key, val = flt.split(op, 1)
+                        query_parts.append(f"{key}{op}{urllib.parse.quote(val, safe='')}")
+                        break
+                else:
+                    query_parts.append(urllib.parse.quote(flt, safe=""))
         url = f"{base_url}?{'&'.join(query_parts)}" if query_parts else base_url
 
         for attempt in range(4):
