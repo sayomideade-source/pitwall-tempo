@@ -145,7 +145,7 @@ pitwall-tempo/
 │       ├── telemetryView.js      # Telemetry Studio controller, lap cards & 60fps scrubber
 │       └── app.js                # Bootstrap, catalog/session/driver orchestration & events
 ├── docs/screenshots/             # Verified UI & telemetry studio screenshots
-└── tests/                        # Unit & FastAPI contract test suite (17 tests)
+└── tests/                        # Unit & FastAPI contract test suite (22 tests)
 ```
 
 ---
