@@ -59,6 +59,10 @@ def get_neutralized_laps(race_control: list[dict]) -> set[int]:
         elif cat == "FLAG" and (ev.get("flag") or "").upper() == "RED":
             neutralized.add(lap)
 
+    if events and active_sc and sc_start_lap is not None:
+        max_event_lap = int(events[-1]["lap_number"])
+        neutralized.update(range(sc_start_lap, max_event_lap + 1))
+
     return neutralized
 
 

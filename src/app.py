@@ -527,12 +527,13 @@ def create_app(
                     [
                         "driver_code",
                         "stint_number",
+                        "compound",
                         "deg_s_per_lap",
                         "intercept_s",
                         "r_squared",
                     ]
                 ],
-                on=["driver_code", "stint_number"],
+                on=["driver_code", "stint_number", "compound"],
                 suffixes=("_raw", "_fuel"),
             )
             degradation_records = sanitize_records(merged_deg.to_dict(orient="records"))

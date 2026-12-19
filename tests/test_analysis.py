@@ -17,6 +17,7 @@ from src.analysis import (
     compute_race_trace,
     estimate_pit_crossover,
     fit_degradation,
+    get_neutralized_laps,
     sanitize_records,
 )
 
@@ -215,3 +216,22 @@ def test_sparse_qualifying_laps_do_not_crash_degradation_or_sanitize():
     assert payload["np_int"] == 42 and type(payload["np_int"]) is int
     assert payload["np_bool"] is True and type(payload["np_bool"]) is bool
     json.dumps(payload, allow_nan=False)
+
+
+def test_get_neutralized_laps_unclosed_and_closed_sc() -> None:
+    unclosed = get_neutralized_laps(
+        [
+            {"lap_number": 5, "category": "SafetyCar", "message": "SAFETY CAR DEPLOYED"},
+            {"lap_number": 8, "category": "Flag", "flag": "CHEQUERED", "message": "CHEQUERED FLAG"},
+        ]
+    )
+    assert unclosed == {5, 6, 7, 8}
+
+    closed = get_neutralized_laps(
+        [
+            {"lap_number": 5, "category": "SafetyCar", "message": "SAFETY CAR DEPLOYED"},
+            {"lap_number": 7, "category": "SafetyCar", "message": "SAFETY CAR ENDING"},
+            {"lap_number": 10, "category": "Flag", "flag": "CHEQUERED", "message": "CHEQUERED FLAG"},
+        ]
+    )
+    assert closed == {5, 6, 7}
