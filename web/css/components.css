@@ -258,7 +258,7 @@
 @media (max-width: 1280px) { .track-map-panel { position: static; } }
 .track-map-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .track-canvas-wrap { width: 100%; height: 360px; border-radius: 8px; background: var(--bg-canvas); border: 1px solid var(--border-subtle); overflow: hidden; }
-#track-map-canvas { display: block; width: 100%; height: 100%; }
+#track-map-canvas, #easy-track-map-canvas { display: block; width: 100%; height: 100%; }
 .track-dominance-legend { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .dominance-bar { display: grid; grid-template-columns: repeat(25, 1fr); gap: 2px; height: 10px; border-radius: 4px; overflow: hidden; }
 .dominance-seg-cell { height: 100%; border-radius: 1px; }
