@@ -372,7 +372,7 @@ export class TrackDominanceMap {
       return;
     }
 
-    const pad = 40;
+    const pad = 24;
     const spanX = Math.max(1, maxX - minX);
     const spanY = Math.max(1, maxY - minY);
     const scale = Math.min((width - pad * 2) / spanX, (height - pad * 2) / spanY);

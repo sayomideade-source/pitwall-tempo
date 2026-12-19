@@ -245,12 +245,13 @@ export class TelemetryChartsManager {
             min: ch.min,
             max: ch.max,
             interval: ch.interval,
+            splitNumber: ch.binary ? 1 : undefined,
             axisLabel: {
               color: palette.subtext,
               fontFamily: 'monospace',
               fontSize: 10.5,
               formatter: (v) => {
-                if (ch.binary) return v >= 1 ? 'ON' : 'OFF';
+                if (ch.binary) return v === 1 ? 'ON' : v === 0 ? 'OFF' : '';
                 if (ch.key === 'delta') return `${v > 0 ? '+' : ''}${Number(v).toFixed(1)}s`;
                 return String(Math.round(v * 100) / 100);
               },
