@@ -3,6 +3,7 @@ import { store, normalizeHexColor } from './state.js';
 import { StrategyChartsManager } from './charts.js';
 import { TelemetryChartsManager } from './telemetryCharts.js';
 import { TrackDominanceMap } from './trackMap.js';
+import { SimViewController } from './simView.js';
 import { queryAppElements, renderStrategyWorkspace, escapeHtml } from './strategyView.js';
 import { renderStickyLapMatrix, bindMatrixEvents, exportCleanedCsv, copyShareLink, renderDriverGrid } from './matrixView.js';
 import { TelemetryStudioController, resolveTelemetryLapColors } from './telemetryView.js';
@@ -44,22 +45,32 @@ const renderStrategy = () => renderStrategyWorkspace({
 
 function applyViewMode(mode) {
   const isEasy = mode === 'easy';
+  const isSim = mode === 'sim';
+  const isCombined = !isEasy && !isSim;
   for (const b of els.viewTabs) {
-    const on = b.dataset.view === mode || (!isEasy && b.dataset.view === 'combined');
+    const on = b.dataset.view === mode || (isCombined && b.dataset.view === 'combined');
     b.classList.toggle('active', on);
     b.setAttribute('aria-selected', on ? 'true' : 'false');
   }
   els.easyWorkspace?.classList.toggle('hidden', !isEasy);
-  els.strategyWorkspace?.classList.toggle('hidden', isEasy || mode === 'telemetry');
-  els.telemetryWorkspace?.classList.toggle('hidden', isEasy || mode === 'strategy');
-  els.strategyCleaningCard?.classList.toggle('hidden', isEasy);
-  els.exportCsvBtn?.classList.toggle('hidden', isEasy);
+  els.strategyWorkspace?.classList.toggle('hidden', !isCombined || mode === 'telemetry');
+  els.telemetryWorkspace?.classList.toggle('hidden', !isCombined || mode === 'strategy');
+  document.getElementById('sim-workspace')?.classList.toggle('hidden', !isSim);
+  els.strategyCleaningCard?.classList.toggle('hidden', !isCombined);
+  els.exportCsvBtn?.classList.toggle('hidden', !isCombined);
   if (mode === 'strategy' && !window.matchMedia('(max-width: 720px)').matches) {
     document.getElementById('deg-studio-details')?.setAttribute('open', '');
     document.getElementById('lap-matrix-details')?.setAttribute('open', '');
   }
-  window.requestAnimationFrame(() => { strategyCharts.resize(); telemetryCharts.resize(); trackMap.resize(); easyTrackMap.resize(); });
+  if (!isSim) simCtrl?.pause();
+  else simCtrl?.onViewActivated();
+  window.requestAnimationFrame(() => { strategyCharts.resize(); telemetryCharts.resize(); trackMap.resize(); easyTrackMap.resize(); if (isSim) simCtrl?.draw(); });
 }
+
+const simCtrl = new SimViewController();
+store.subscribe((s, prev) => {
+  if (s.telemetry !== prev?.telemetry) simCtrl.syncFromStore();
+});
 
 telCtrl = new TelemetryStudioController({ els, trackMap, easyTrackMap, telemetryCharts, setStatus, showError, showToast, onMatrixSync: syncMatrix, applyViewMode });
 

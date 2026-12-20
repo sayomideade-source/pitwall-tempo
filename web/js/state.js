@@ -219,7 +219,7 @@ export class Store {
 
     if (params.has('view')) {
       const v = params.get('view');
-      if (['easy', 'combined', 'strategy', 'telemetry'].includes(v)) {
+      if (['easy', 'combined', 'strategy', 'telemetry', 'sim'].includes(v)) {
         patch.viewMode = v;
       }
     }

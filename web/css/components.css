@@ -259,6 +259,19 @@
 .track-map-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .track-canvas-wrap { width: 100%; height: 360px; border-radius: 8px; background: var(--bg-canvas); border: 1px solid var(--border-subtle); overflow: hidden; }
 #track-map-canvas, #easy-track-map-canvas { display: block; width: 100%; height: 100%; }
+.sim-panel { background: #181818; border-color: rgba(218, 41, 28, 0.35); }
+.sim-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sim-speed-group { display: inline-flex; gap: 4px; }
+.sim-speed-btn.active { background: #da291c; border-color: #da291c; color: #ffffff; }
+.sim-layout { display: grid; grid-template-columns: minmax(0, 1fr) 220px; gap: 16px; align-items: start; }
+@media (max-width: 900px) { .sim-layout { grid-template-columns: 1fr; } }
+.sim-canvas-wrap { position: relative; width: 100%; height: 420px; background: #181818; border: 1px solid var(--border-subtle); border-radius: 10px; overflow: hidden; }
+#sim-track-canvas { display: block; width: 100%; height: 100%; }
+.sim-readouts { display: flex; flex-direction: column; gap: 10px; }
+.sim-stat-card { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
+.sim-stat-label { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; display: flex; align-items: center; gap: 6px; }
+.sim-stat-value { font-size: 16px; font-weight: 700; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.sim-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
 .track-dominance-legend { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .dominance-bar { display: grid; grid-template-columns: repeat(25, 1fr); gap: 2px; height: 10px; border-radius: 4px; overflow: hidden; }
 .dominance-seg-cell { height: 100%; border-radius: 1px; }

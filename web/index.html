@@ -20,6 +20,7 @@
 <nav class="view-switcher" role="tablist" aria-label="Workspace View Mode">
 <button type="button" class="view-tab active" data-view="easy" role="tab" aria-selected="true">Easy View</button>
 <button type="button" class="view-tab" data-view="combined" role="tab" aria-selected="false">Advanced View <span class="tab-count-pill" id="adv-lap-count-pill">0 laps</span></button>
+<button type="button" class="view-tab" data-view="sim" role="tab" aria-selected="false">Sim</button>
 </nav>
 <div class="topbar-actions">
 <span class="status-indicator" id="global-status-pill" aria-live="polite">Ready</span>
@@ -161,6 +162,45 @@
 </div>
 </article>
 </section>
+<section class="workspace-section hidden" id="sim-workspace" aria-label="Circuit Simulation">
+<article class="panel sim-panel">
+<div class="panel-header">
+<div><h2 class="panel-title">Circuit Simulation</h2><p class="panel-subtitle" id="sim-subtitle">2023 Bahrain GP — ALO (1:36.331) vs SAI (1:37.130)</p></div>
+<div class="sim-controls" role="group" aria-label="Simulation Playback Controls">
+<button type="button" class="btn btn-primary btn-sm" id="sim-play-btn">Play</button>
+<div class="sim-speed-group" role="group" aria-label="Simulation Speed">
+<button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="1">1x</button>
+<button type="button" class="btn btn-secondary btn-sm sim-speed-btn active" data-sim-speed="4">4x</button>
+<button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="16">16x</button>
+</div>
+<button type="button" class="btn btn-ghost btn-sm" id="sim-reset-btn">Reset</button>
+</div>
+</div>
+<div class="sim-layout">
+<div class="sim-canvas-wrap">
+<canvas id="sim-track-canvas" aria-label="Animated circuit simulation map"></canvas>
+</div>
+<div class="sim-readouts" aria-live="polite">
+<div class="sim-stat-card">
+<span class="sim-stat-label">Leader Lap</span>
+<span class="sim-stat-value" id="sim-lap-readout">Lap 1</span>
+</div>
+<div class="sim-stat-card">
+<span class="sim-stat-label">Gap</span>
+<span class="sim-stat-value" id="sim-gap-readout">+0.000s</span>
+</div>
+<div class="sim-stat-card" id="sim-car1-card">
+<span class="sim-stat-label"><span class="sim-dot" id="sim-car1-dot"></span><span id="sim-car1-name">ALO</span></span>
+<span class="sim-stat-value" id="sim-car1-sector">Sector 1</span>
+</div>
+<div class="sim-stat-card" id="sim-car2-card">
+<span class="sim-stat-label"><span class="sim-dot" id="sim-car2-dot"></span><span id="sim-car2-name">SAI</span></span>
+<span class="sim-stat-value" id="sim-car2-sector">Sector 1</span>
+</div>
+</div>
+</div>
+</article>
+</section>
 
 <section class="workspace-section" id="strategy-workspace" aria-label="Session and Strategy Workspace">
 <article class="race-readout-card" id="race-readout-banner" aria-live="polite">
@@ -273,6 +313,45 @@
 </details>
 </article>
 </section>
+<section class="workspace-section hidden" id="sim-workspace" aria-label="Circuit Simulation">
+<article class="panel sim-panel">
+<div class="panel-header">
+<div><h2 class="panel-title">Circuit Simulation</h2><p class="panel-subtitle" id="sim-subtitle">2023 Bahrain GP — ALO (1:36.331) vs SAI (1:37.130)</p></div>
+<div class="sim-controls" role="group" aria-label="Simulation Playback Controls">
+<button type="button" class="btn btn-primary btn-sm" id="sim-play-btn">Play</button>
+<div class="sim-speed-group" role="group" aria-label="Simulation Speed">
+<button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="1">1x</button>
+<button type="button" class="btn btn-secondary btn-sm sim-speed-btn active" data-sim-speed="4">4x</button>
+<button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="16">16x</button>
+</div>
+<button type="button" class="btn btn-ghost btn-sm" id="sim-reset-btn">Reset</button>
+</div>
+</div>
+<div class="sim-layout">
+<div class="sim-canvas-wrap">
+<canvas id="sim-track-canvas" aria-label="Animated circuit simulation map"></canvas>
+</div>
+<div class="sim-readouts" aria-live="polite">
+<div class="sim-stat-card">
+<span class="sim-stat-label">Leader Lap</span>
+<span class="sim-stat-value" id="sim-lap-readout">Lap 1</span>
+</div>
+<div class="sim-stat-card">
+<span class="sim-stat-label">Gap</span>
+<span class="sim-stat-value" id="sim-gap-readout">+0.000s</span>
+</div>
+<div class="sim-stat-card" id="sim-car1-card">
+<span class="sim-stat-label"><span class="sim-dot" id="sim-car1-dot"></span><span id="sim-car1-name">ALO</span></span>
+<span class="sim-stat-value" id="sim-car1-sector">Sector 1</span>
+</div>
+<div class="sim-stat-card" id="sim-car2-card">
+<span class="sim-stat-label"><span class="sim-dot" id="sim-car2-dot"></span><span id="sim-car2-name">SAI</span></span>
+<span class="sim-stat-value" id="sim-car2-sector">Sector 1</span>
+</div>
+</div>
+</div>
+</article>
+</section>
 
 <section class="workspace-section" id="telemetry-workspace" aria-label="Telemetry Studio">
 <article class="panel-card telemetry-master-card">
@@ -319,6 +398,45 @@
 <div class="tel-trace-card"><div class="tel-trace-label">Gear (1-8)</div><div class="tel-chart tel-chart-short" id="tel-chart-gear"></div></div>
 <div class="tel-trace-card"><div class="tel-trace-label">RPM (rpm)</div><div class="tel-chart tel-chart-med" id="tel-chart-rpm"></div></div>
 <div class="tel-trace-card"><div class="tel-trace-label">DRS (ON/OFF)</div><div class="tel-chart tel-chart-short" id="tel-chart-drs"></div></div>
+</div>
+</article>
+</section>
+<section class="workspace-section hidden" id="sim-workspace" aria-label="Circuit Simulation">
+<article class="panel sim-panel">
+<div class="panel-header">
+<div><h2 class="panel-title">Circuit Simulation</h2><p class="panel-subtitle" id="sim-subtitle">2023 Bahrain GP — ALO (1:36.331) vs SAI (1:37.130)</p></div>
+<div class="sim-controls" role="group" aria-label="Simulation Playback Controls">
+<button type="button" class="btn btn-primary btn-sm" id="sim-play-btn">Play</button>
+<div class="sim-speed-group" role="group" aria-label="Simulation Speed">
+<button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="1">1x</button>
+<button type="button" class="btn btn-secondary btn-sm sim-speed-btn active" data-sim-speed="4">4x</button>
+<button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="16">16x</button>
+</div>
+<button type="button" class="btn btn-ghost btn-sm" id="sim-reset-btn">Reset</button>
+</div>
+</div>
+<div class="sim-layout">
+<div class="sim-canvas-wrap">
+<canvas id="sim-track-canvas" aria-label="Animated circuit simulation map"></canvas>
+</div>
+<div class="sim-readouts" aria-live="polite">
+<div class="sim-stat-card">
+<span class="sim-stat-label">Leader Lap</span>
+<span class="sim-stat-value" id="sim-lap-readout">Lap 1</span>
+</div>
+<div class="sim-stat-card">
+<span class="sim-stat-label">Gap</span>
+<span class="sim-stat-value" id="sim-gap-readout">+0.000s</span>
+</div>
+<div class="sim-stat-card" id="sim-car1-card">
+<span class="sim-stat-label"><span class="sim-dot" id="sim-car1-dot"></span><span id="sim-car1-name">ALO</span></span>
+<span class="sim-stat-value" id="sim-car1-sector">Sector 1</span>
+</div>
+<div class="sim-stat-card" id="sim-car2-card">
+<span class="sim-stat-label"><span class="sim-dot" id="sim-car2-dot"></span><span id="sim-car2-name">SAI</span></span>
+<span class="sim-stat-value" id="sim-car2-sector">Sector 1</span>
+</div>
+</div>
 </div>
 </article>
 </section>

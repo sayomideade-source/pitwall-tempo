@@ -99,7 +99,7 @@ function getOfficialTurnPercentages(circuitHint = '') {
   return null;
 }
 
-function detectCircuitTurns(xs = [], ys = [], circuitHint = '') {
+export function detectCircuitTurns(xs = [], ys = [], circuitHint = '') {
   const n = Math.min(xs.length, ys.length);
   if (n < 20) return [];
   const official = getOfficialTurnPercentages(circuitHint);
