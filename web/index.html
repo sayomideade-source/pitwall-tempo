@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/static/css/styles.css" />
 <link rel="stylesheet" href="/static/css/components.css" />
 <script src="https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js" integrity="sha384-pPi0zxBAoDu6+JXW/C68UZLvBUUtU+7zonhif43rqj7pxsGyqyqzcian2Rj37Rss" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js" integrity="sha384-RRHfJ6w1mTlKUBMYT/hvnRiOzEB/vyRV3DrQOseb6oYfvaZSfdd0byS4bHps0k2R" crossorigin="anonymous"></script>
 </head>
 <body>
 <header class="topbar">
@@ -167,6 +168,11 @@
 <div class="panel-header">
 <div><h2 class="panel-title">Circuit Simulation</h2><p class="panel-subtitle" id="sim-subtitle">2023 Bahrain GP — ALO (1:36.331) vs SAI (1:37.130)</p></div>
 <div class="sim-controls" role="group" aria-label="Simulation Playback Controls">
+<div class="sim-cam-group" role="group" aria-label="Camera Mode">
+<button type="button" class="btn btn-secondary btn-sm sim-cam-btn active" id="sim-cam-car1" data-sim-cam="car1">Follow ALO</button>
+<button type="button" class="btn btn-secondary btn-sm sim-cam-btn" id="sim-cam-car2" data-sim-cam="car2">Follow SAI</button>
+<button type="button" class="btn btn-secondary btn-sm sim-cam-btn" id="sim-cam-overview" data-sim-cam="overview">Overview</button>
+</div>
 <button type="button" class="btn btn-primary btn-sm" id="sim-play-btn">Play</button>
 <div class="sim-speed-group" role="group" aria-label="Simulation Speed">
 <button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="1">1x</button>
@@ -177,10 +183,16 @@
 </div>
 </div>
 <div class="sim-layout">
-<div class="sim-canvas-wrap">
-<canvas id="sim-track-canvas" aria-label="Animated circuit simulation map"></canvas>
+<div class="sim-canvas-wrap" id="sim-canvas-wrap">
+<canvas id="sim-track-canvas" aria-label="3D circuit chase simulation"></canvas>
+<div class="sim-3d-labels" id="sim-3d-labels" aria-hidden="true">
+<span class="sim-3d-tag hidden" id="sim-tag-car1">ALO</span>
+<span class="sim-3d-tag hidden" id="sim-tag-car2">SAI</span>
+</div>
+<div class="sim-webgl-fallback hidden" id="sim-webgl-fallback">WebGL is unavailable in this browser — 3D circuit view cannot be rendered.</div>
 </div>
 <div class="sim-readouts" aria-live="polite">
+<div class="sim-summary-row">
 <div class="sim-stat-card">
 <span class="sim-stat-label">Leader Lap</span>
 <span class="sim-stat-value" id="sim-lap-readout">Lap 1</span>
@@ -189,13 +201,50 @@
 <span class="sim-stat-label">Gap</span>
 <span class="sim-stat-value" id="sim-gap-readout">+0.000s</span>
 </div>
-<div class="sim-stat-card" id="sim-car1-card">
-<span class="sim-stat-label"><span class="sim-dot" id="sim-car1-dot"></span><span id="sim-car1-name">ALO</span></span>
-<span class="sim-stat-value" id="sim-car1-sector">Sector 1</span>
 </div>
-<div class="sim-stat-card" id="sim-car2-card">
+<div class="sim-driver-card" id="sim-car1-card">
+<div class="sim-driver-head">
+<span class="sim-stat-label"><span class="sim-dot" id="sim-car1-dot"></span><span id="sim-car1-name">ALO</span></span>
+<span class="sim-sector-badge" id="sim-car1-sector">Sector 1</span>
+</div>
+<div class="sim-speed-row">
+<span class="sim-speed-val" id="sim-car1-speed">—</span>
+<span class="sim-speed-unit">km/h</span>
+</div>
+<div class="sim-meta-grid">
+<div class="sim-meta-item"><span class="sim-meta-label">Gear</span><span class="sim-meta-val" id="sim-car1-gear">—</span></div>
+<div class="sim-meta-item"><span class="sim-meta-label">RPM</span><span class="sim-meta-val" id="sim-car1-rpm">—</span></div>
+</div>
+<div class="sim-throttle-row">
+<div class="sim-throttle-head"><span>Throttle</span><span id="sim-car1-throttle-val">—</span></div>
+<div class="sim-throttle-track"><div class="sim-throttle-fill" id="sim-car1-throttle-bar"></div></div>
+</div>
+<div class="sim-flags-row">
+<span class="sim-flag-pill" id="sim-car1-brake">BRAKE OFF</span>
+<span class="sim-flag-pill" id="sim-car1-drs">DRS OFF</span>
+</div>
+</div>
+<div class="sim-driver-card" id="sim-car2-card">
+<div class="sim-driver-head">
 <span class="sim-stat-label"><span class="sim-dot" id="sim-car2-dot"></span><span id="sim-car2-name">SAI</span></span>
-<span class="sim-stat-value" id="sim-car2-sector">Sector 1</span>
+<span class="sim-sector-badge" id="sim-car2-sector">Sector 1</span>
+</div>
+<div class="sim-speed-row">
+<span class="sim-speed-val" id="sim-car2-speed">—</span>
+<span class="sim-speed-unit">km/h</span>
+</div>
+<div class="sim-meta-grid">
+<div class="sim-meta-item"><span class="sim-meta-label">Gear</span><span class="sim-meta-val" id="sim-car2-gear">—</span></div>
+<div class="sim-meta-item"><span class="sim-meta-label">RPM</span><span class="sim-meta-val" id="sim-car2-rpm">—</span></div>
+</div>
+<div class="sim-throttle-row">
+<div class="sim-throttle-head"><span>Throttle</span><span id="sim-car2-throttle-val">—</span></div>
+<div class="sim-throttle-track"><div class="sim-throttle-fill" id="sim-car2-throttle-bar"></div></div>
+</div>
+<div class="sim-flags-row">
+<span class="sim-flag-pill" id="sim-car2-brake">BRAKE OFF</span>
+<span class="sim-flag-pill" id="sim-car2-drs">DRS OFF</span>
+</div>
 </div>
 </div>
 </div>
@@ -313,45 +362,6 @@
 </details>
 </article>
 </section>
-<section class="workspace-section hidden" id="sim-workspace" aria-label="Circuit Simulation">
-<article class="panel sim-panel">
-<div class="panel-header">
-<div><h2 class="panel-title">Circuit Simulation</h2><p class="panel-subtitle" id="sim-subtitle">2023 Bahrain GP — ALO (1:36.331) vs SAI (1:37.130)</p></div>
-<div class="sim-controls" role="group" aria-label="Simulation Playback Controls">
-<button type="button" class="btn btn-primary btn-sm" id="sim-play-btn">Play</button>
-<div class="sim-speed-group" role="group" aria-label="Simulation Speed">
-<button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="1">1x</button>
-<button type="button" class="btn btn-secondary btn-sm sim-speed-btn active" data-sim-speed="4">4x</button>
-<button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="16">16x</button>
-</div>
-<button type="button" class="btn btn-ghost btn-sm" id="sim-reset-btn">Reset</button>
-</div>
-</div>
-<div class="sim-layout">
-<div class="sim-canvas-wrap">
-<canvas id="sim-track-canvas" aria-label="Animated circuit simulation map"></canvas>
-</div>
-<div class="sim-readouts" aria-live="polite">
-<div class="sim-stat-card">
-<span class="sim-stat-label">Leader Lap</span>
-<span class="sim-stat-value" id="sim-lap-readout">Lap 1</span>
-</div>
-<div class="sim-stat-card">
-<span class="sim-stat-label">Gap</span>
-<span class="sim-stat-value" id="sim-gap-readout">+0.000s</span>
-</div>
-<div class="sim-stat-card" id="sim-car1-card">
-<span class="sim-stat-label"><span class="sim-dot" id="sim-car1-dot"></span><span id="sim-car1-name">ALO</span></span>
-<span class="sim-stat-value" id="sim-car1-sector">Sector 1</span>
-</div>
-<div class="sim-stat-card" id="sim-car2-card">
-<span class="sim-stat-label"><span class="sim-dot" id="sim-car2-dot"></span><span id="sim-car2-name">SAI</span></span>
-<span class="sim-stat-value" id="sim-car2-sector">Sector 1</span>
-</div>
-</div>
-</div>
-</article>
-</section>
 
 <section class="workspace-section" id="telemetry-workspace" aria-label="Telemetry Studio">
 <article class="panel-card telemetry-master-card">
@@ -406,6 +416,11 @@
 <div class="panel-header">
 <div><h2 class="panel-title">Circuit Simulation</h2><p class="panel-subtitle" id="sim-subtitle">2023 Bahrain GP — ALO (1:36.331) vs SAI (1:37.130)</p></div>
 <div class="sim-controls" role="group" aria-label="Simulation Playback Controls">
+<div class="sim-cam-group" role="group" aria-label="Camera Mode">
+<button type="button" class="btn btn-secondary btn-sm sim-cam-btn active" id="sim-cam-car1" data-sim-cam="car1">Follow ALO</button>
+<button type="button" class="btn btn-secondary btn-sm sim-cam-btn" id="sim-cam-car2" data-sim-cam="car2">Follow SAI</button>
+<button type="button" class="btn btn-secondary btn-sm sim-cam-btn" id="sim-cam-overview" data-sim-cam="overview">Overview</button>
+</div>
 <button type="button" class="btn btn-primary btn-sm" id="sim-play-btn">Play</button>
 <div class="sim-speed-group" role="group" aria-label="Simulation Speed">
 <button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="1">1x</button>
@@ -416,8 +431,13 @@
 </div>
 </div>
 <div class="sim-layout">
-<div class="sim-canvas-wrap">
-<canvas id="sim-track-canvas" aria-label="Animated circuit simulation map"></canvas>
+<div class="sim-canvas-wrap" id="sim-canvas-wrap">
+<canvas id="sim-track-canvas" aria-label="3D circuit chase simulation"></canvas>
+<div class="sim-3d-labels" id="sim-3d-labels" aria-hidden="true">
+<span class="sim-3d-tag hidden" id="sim-tag-car1">ALO</span>
+<span class="sim-3d-tag hidden" id="sim-tag-car2">SAI</span>
+</div>
+<div class="sim-webgl-fallback hidden" id="sim-webgl-fallback">WebGL is unavailable in this browser — 3D circuit view cannot be rendered.</div>
 </div>
 <div class="sim-readouts" aria-live="polite">
 <div class="sim-stat-card">

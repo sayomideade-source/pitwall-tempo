@@ -261,17 +261,40 @@
 #track-map-canvas, #easy-track-map-canvas { display: block; width: 100%; height: 100%; }
 .sim-panel { background: #181818; border-color: rgba(218, 41, 28, 0.35); }
 .sim-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.sim-speed-group { display: inline-flex; gap: 4px; }
-.sim-speed-btn.active { background: #da291c; border-color: #da291c; color: #ffffff; }
-.sim-layout { display: grid; grid-template-columns: minmax(0, 1fr) 220px; gap: 16px; align-items: start; }
-@media (max-width: 900px) { .sim-layout { grid-template-columns: 1fr; } }
-.sim-canvas-wrap { position: relative; width: 100%; height: 420px; background: #181818; border: 1px solid var(--border-subtle); border-radius: 10px; overflow: hidden; }
+.sim-cam-group, .sim-speed-group { display: inline-flex; gap: 4px; }
+.sim-cam-btn.active, .sim-speed-btn.active { background: #da291c; border-color: #da291c; color: #ffffff; }
+.sim-layout { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 16px; align-items: stretch; }
+@media (max-width: 960px) { .sim-layout { grid-template-columns: 1fr; } }
+.sim-canvas-wrap { position: relative; width: 100%; height: 470px; background: #0b0c10; border: 1px solid var(--border-subtle); border-radius: 10px; overflow: hidden; }
+@media (max-width: 640px) { .sim-canvas-wrap { height: 320px; } }
 #sim-track-canvas { display: block; width: 100%; height: 100%; }
-.sim-readouts { display: flex; flex-direction: column; gap: 10px; }
-.sim-stat-card { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
-.sim-stat-label { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; display: flex; align-items: center; gap: 6px; }
+.sim-3d-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.sim-3d-tag { position: absolute; top: 0; left: 0; transform: translate(-50%, -100%); font-family: var(--font-mono); font-size: 10px; font-weight: 700; color: #f8fafc; background: rgba(18, 18, 22, 0.88); border: 1.5px solid var(--tag-color, #22d3ee); border-radius: 4px; padding: 1px 6px; letter-spacing: 0.04em; white-space: nowrap; }
+.sim-webgl-fallback { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; color: var(--text-muted); font-size: 14px; background: #181818; }
+.sim-readouts { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.sim-summary-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.sim-stat-card { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 9px 12px; display: flex; flex-direction: column; gap: 3px; }
+.sim-stat-label { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; display: flex; align-items: center; gap: 6px; font-weight: 700; }
 .sim-stat-value { font-size: 16px; font-weight: 700; color: var(--text-primary); font-variant-numeric: tabular-nums; }
-.sim-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.sim-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+.sim-driver-card { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-left: 3px solid var(--car-accent, #da291c); border-radius: 8px; padding: 11px 12px; display: flex; flex-direction: column; gap: 8px; }
+.sim-driver-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sim-sector-badge { font-family: var(--font-mono); font-size: 11px; font-weight: 700; color: var(--text-primary); background: rgba(255, 255, 255, 0.06); border: 1px solid var(--border-subtle); border-radius: 4px; padding: 2px 7px; font-variant-numeric: tabular-nums; }
+.sim-speed-row { display: flex; align-items: baseline; gap: 6px; }
+.sim-speed-val { font-family: var(--font-mono); font-size: 30px; line-height: 1; font-weight: 800; color: var(--text-primary); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+.sim-speed-unit { font-size: 11px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; }
+.sim-meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.sim-meta-item { background: rgba(24, 24, 24, 0.65); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 5px 8px; display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.sim-meta-label { font-size: 10px; text-transform: uppercase; color: var(--text-muted); letter-spacing: 0.04em; }
+.sim-meta-val { font-family: var(--font-mono); font-size: 13px; font-weight: 700; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.sim-throttle-row { display: flex; flex-direction: column; gap: 4px; }
+.sim-throttle-head { display: flex; justify-content: space-between; font-size: 10px; text-transform: uppercase; color: var(--text-muted); letter-spacing: 0.04em; font-variant-numeric: tabular-nums; }
+.sim-throttle-track { width: 100%; height: 7px; background: rgba(255, 255, 255, 0.08); border-radius: 999px; overflow: hidden; }
+.sim-throttle-fill { height: 100%; width: 0%; background: var(--car-accent, #22d3ee); border-radius: 999px; transition: none; }
+.sim-flags-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.sim-flag-pill { text-align: center; font-family: var(--font-mono); font-size: 11px; font-weight: 700; padding: 4px 6px; border-radius: 5px; border: 1px solid var(--border-subtle); background: rgba(255, 255, 255, 0.04); color: var(--text-muted); letter-spacing: 0.03em; }
+.sim-flag-pill.brake-on { background: rgba(218, 41, 28, 0.24); border-color: #da291c; color: #fecaca; }
+.sim-flag-pill.drs-on { background: rgba(16, 185, 129, 0.22); border-color: #10b981; color: #a7f3d0; }
 .track-dominance-legend { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .dominance-bar { display: grid; grid-template-columns: repeat(25, 1fr); gap: 2px; height: 10px; border-radius: 4px; overflow: hidden; }
 .dominance-seg-cell { height: 100%; border-radius: 1px; }

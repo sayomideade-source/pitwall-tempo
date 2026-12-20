@@ -1,12 +1,20 @@
 /**
- * PitWall Tempo — Sim View Controller (Phase 1)
- * Animated two-car circuit simulation using loaded session telemetry & 25-minisector geometry.
+ * PitWall Tempo — Sim View Controller (3D Chase-Cam Edition)
+ * Three.js 3D night-circuit chase camera with procedural F1 cars, ghost comparison, and live telemetry.
  */
 import { store } from './state.js';
-import { detectCircuitTurns } from './trackMap.js';
 
 const DEFAULT_CAR1 = { code: 'ALO', lapTime: 96.331, color: '#22d3ee' };
 const DEFAULT_CAR2 = { code: 'SAI', lapTime: 97.130, color: '#da291c' };
+const WORLD_SPAN = 1400;
+const TRACK_HALF_W = 4.2; // 8.4-unit wide asphalt ribbon
+const CURVE_SAMPLES = 720;
+const CHASE_FOV = 45;
+const CHASE_CAM_BACK = 7.4;
+const CHASE_CAM_HEIGHT = 1.95;
+const CHASE_LOOK_AHEAD = 16.0;
+const CHASE_LOOK_HEIGHT = 0.55;
+const CAR_SCALE = 1.0;
 
 function formatLapTime(sec) {
   if (!Number.isFinite(sec) || sec <= 0) return '—';
@@ -15,33 +23,415 @@ function formatLapTime(sec) {
   return `${m}:${s}`;
 }
 
+function interpScalar(arr, pct01) {
+  if (!Array.isArray(arr) || arr.length === 0) return null;
+  if (arr.length === 1) {
+    const v = Number(arr[0]);
+    return Number.isFinite(v) ? v : null;
+  }
+  const clamped = Math.max(0, Math.min(1, Number(pct01) || 0));
+  const pos = clamped * (arr.length - 1);
+  const i0 = Math.floor(pos);
+  const i1 = Math.min(arr.length - 1, i0 + 1);
+  const frac = pos - i0;
+  const v0 = Number(arr[i0]);
+  const v1 = Number(arr[i1]);
+  if (!Number.isFinite(v0) || !Number.isFinite(v1)) return null;
+  return v0 + (v1 - v0) * frac;
+}
+
+function createF1CarMesh(THREE, hexColor, isGhost) {
+  const group = new THREE.Group();
+  const opacity = isGhost ? 0.48 : 1.0;
+
+  const bodyMat = new THREE.MeshPhongMaterial({
+    color: hexColor,
+    emissive: hexColor,
+    emissiveIntensity: isGhost ? 0.28 : 0.16,
+    shininess: 42,
+    specular: 0x444444,
+    transparent: isGhost,
+    opacity,
+    depthWrite: !isGhost,
+  });
+  const carbonMat = new THREE.MeshPhongMaterial({
+    color: 0x121418,
+    shininess: 20,
+    specular: 0x222222,
+    transparent: isGhost,
+    opacity,
+    depthWrite: !isGhost,
+  });
+  const tyreMat = new THREE.MeshLambertMaterial({
+    color: 0x090a0d,
+    transparent: isGhost,
+    opacity,
+    depthWrite: !isGhost,
+  });
+  const rimMat = new THREE.MeshPhongMaterial({
+    color: 0xd1d5db,
+    shininess: 60,
+    transparent: isGhost,
+    opacity,
+    depthWrite: !isGhost,
+  });
+  const helmetMat = new THREE.MeshPhongMaterial({
+    color: 0xf8fafc,
+    emissive: 0x94a3b8,
+    emissiveIntensity: 0.15,
+    transparent: isGhost,
+    opacity,
+    depthWrite: !isGhost,
+  });
+  const rainLightMat = new THREE.MeshBasicMaterial({
+    color: 0xff1e1e,
+    transparent: isGhost,
+    opacity,
+    depthWrite: !isGhost,
+  });
+
+  const add = (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    if (rx || ry || rz) m.rotation.set(rx, ry, rz);
+    group.add(m);
+    return m;
+  };
+
+  // Soft blob shadow under the car (no shadow maps)
+  const shadowGeo = new THREE.CircleGeometry(1, 18);
+  const shadowMat = new THREE.MeshBasicMaterial({
+    color: 0x000000,
+    transparent: true,
+    opacity: isGhost ? 0.14 : 0.45,
+    depthWrite: false,
+  });
+  const shadow = add(shadowGeo, shadowMat, 0, 0.045, 0, -Math.PI / 2, 0, 0);
+  shadow.scale.set(1.22, 2.75, 1);
+
+  // Floor / plank
+  add(new THREE.BoxGeometry(1.56, 0.07, 4.10), carbonMat, 0, 0.14, -0.05);
+
+  // Main monocoque & tapered nose (+Z is forward)
+  add(new THREE.BoxGeometry(0.66, 0.36, 1.85), bodyMat, 0, 0.36, 0.15);
+  add(new THREE.CylinderGeometry(0.11, 0.31, 1.85, 8), bodyMat, 0, 0.29, 1.75, Math.PI / 2, 0, 0);
+
+  // Sidepods (left/right)
+  add(new THREE.BoxGeometry(0.44, 0.35, 1.65), bodyMat, -0.50, 0.33, -0.25, 0, 0.08, 0);
+  add(new THREE.BoxGeometry(0.44, 0.35, 1.65), bodyMat, 0.50, 0.33, -0.25, 0, -0.08, 0);
+
+  // Engine cover & shark fin
+  add(new THREE.CylinderGeometry(0.12, 0.28, 1.65, 8), bodyMat, 0, 0.49, -1.15, Math.PI / 2, 0, 0);
+  add(new THREE.BoxGeometry(0.06, 0.38, 1.15), bodyMat, 0, 0.70, -1.25);
+
+  // Airbox intake & cockpit
+  add(new THREE.BoxGeometry(0.30, 0.24, 0.38), carbonMat, 0, 0.67, -0.35);
+  add(new THREE.BoxGeometry(0.46, 0.12, 0.72), carbonMat, 0, 0.50, 0.22);
+
+  // Helmet & prominent halo hoop
+  add(new THREE.SphereGeometry(0.17, 10, 8), helmetMat, 0, 0.60, 0.12);
+  add(new THREE.TorusGeometry(0.25, 0.038, 6, 14, Math.PI), carbonMat, 0, 0.64, 0.22, Math.PI / 2, 0, 0);
+  add(new THREE.BoxGeometry(0.055, 0.055, 0.42), carbonMat, 0, 0.64, 0.46);
+
+  // Front wing & endplates
+  add(new THREE.BoxGeometry(2.18, 0.06, 0.52), bodyMat, 0, 0.16, 2.48);
+  add(new THREE.BoxGeometry(0.06, 0.24, 0.62), carbonMat, -1.08, 0.24, 2.45);
+  add(new THREE.BoxGeometry(0.06, 0.24, 0.62), carbonMat, 1.08, 0.24, 2.45);
+
+  // Rear wing, carbon flap, endplates, diffuser & rain light (key silhouette in chase cam)
+  add(new THREE.BoxGeometry(1.36, 0.08, 0.44), bodyMat, 0, 0.96, -2.28);
+  add(new THREE.BoxGeometry(1.34, 0.06, 0.30), carbonMat, 0, 0.79, -2.32);
+  add(new THREE.BoxGeometry(0.065, 0.64, 0.58), bodyMat, -0.68, 0.70, -2.28);
+  add(new THREE.BoxGeometry(0.065, 0.64, 0.58), bodyMat, 0.68, 0.70, -2.28);
+  add(new THREE.BoxGeometry(0.94, 0.20, 0.34), carbonMat, 0, 0.22, -2.26);
+  add(new THREE.BoxGeometry(0.11, 0.12, 0.08), rainLightMat, 0, 0.38, -2.44);
+
+  // Four cylinder tyres with visible metallic rims (fronts narrower than rears)
+  const addWheel = (x, z, radius, width) => {
+    add(new THREE.CylinderGeometry(radius, radius, width, 18), tyreMat, x, radius, z, 0, 0, Math.PI / 2);
+    add(new THREE.CylinderGeometry(radius * 0.52, radius * 0.52, width + 0.025, 14), rimMat, x, radius, z, 0, 0, Math.PI / 2);
+  };
+  addWheel(-0.92, 1.55, 0.36, 0.32);
+  addWheel(0.92, 1.55, 0.36, 0.32);
+  addWheel(-0.96, -1.55, 0.40, 0.46);
+  addWheel(0.96, -1.55, 0.40, 0.46);
+
+  group.scale.setScalar(CAR_SCALE);
+  return group;
+}
+
+function buildRibbonGeometry(THREE, points, tangents, halfWidth, yOffset, centerShift = 0) {
+  const n = points.length;
+  const positions = new Float32Array((n + 1) * 2 * 3);
+  const indices = [];
+
+  for (let i = 0; i <= n; i += 1) {
+    const idx = i % n;
+    const p = points[idx];
+    const t = tangents[idx];
+    const nx = -t.z;
+    const nz = t.x;
+    const cx = p.x + nx * centerShift;
+    const cz = p.z + nz * centerShift;
+
+    const base = i * 6;
+    positions[base] = cx - nx * halfWidth;
+    positions[base + 1] = yOffset;
+    positions[base + 2] = cz - nz * halfWidth;
+    positions[base + 3] = cx + nx * halfWidth;
+    positions[base + 4] = yOffset;
+    positions[base + 5] = cz + nz * halfWidth;
+
+    if (i < n) {
+      const a = i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildKerbGeometry(THREE, points, tangents, halfWidth) {
+  const n = points.length;
+  const posList = [];
+  const colList = [];
+  const idxList = [];
+  const kerbWidth = 0.46;
+  const subStripes = 4;
+
+  let vCount = 0;
+  for (let i = 0; i < n; i += 1) {
+    const iPrev = (i - 4 + n) % n;
+    const iNext = (i + 4) % n;
+    const t0 = tangents[iPrev];
+    const t1 = tangents[iNext];
+    const crossY = t0.x * t1.z - t0.z * t1.x;
+    if (Math.abs(crossY) < 0.042) continue;
+
+    const side = crossY > 0 ? 1 : -1;
+    const p0 = points[i];
+    const p1 = points[(i + 1) % n];
+    const tn0 = tangents[i];
+    const tn1 = tangents[(i + 1) % n];
+
+    const nx0 = -tn0.z * side;
+    const nz0 = tn0.x * side;
+    const nx1 = -tn1.z * side;
+    const nz1 = tn1.x * side;
+
+    const innerOff = halfWidth - 0.04;
+    const outerOff = halfWidth + kerbWidth;
+
+    for (let s = 0; s < subStripes; s += 1) {
+      const f0 = s / subStripes;
+      const f1 = (s + 1) / subStripes;
+
+      const ax = p0.x + (p1.x - p0.x) * f0;
+      const az = p0.z + (p1.z - p0.z) * f0;
+      const bx = p0.x + (p1.x - p0.x) * f1;
+      const bz = p0.z + (p1.z - p0.z) * f1;
+
+      const anx = nx0 + (nx1 - nx0) * f0;
+      const anz = nz0 + (nz1 - nz0) * f0;
+      const bnx = nx0 + (nx1 - nx0) * f1;
+      const bnz = nz0 + (nz1 - nz0) * f1;
+
+      posList.push(
+        ax + anx * innerOff, 0.038, az + anz * innerOff,
+        ax + anx * outerOff, 0.038, az + anz * outerOff,
+        bx + bnx * innerOff, 0.038, bz + bnz * innerOff,
+        bx + bnx * outerOff, 0.038, bz + bnz * outerOff,
+      );
+
+      const isRed = (i * subStripes + s) % 2 === 0;
+      const r = isRed ? 0.855 : 0.97;
+      const g = isRed ? 0.161 : 0.98;
+      const b = isRed ? 0.110 : 0.99;
+      for (let k = 0; k < 4; k += 1) colList.push(r, g, b);
+
+      idxList.push(vCount, vCount + 1, vCount + 2, vCount + 1, vCount + 3, vCount + 2);
+      vCount += 4;
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(posList, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colList, 3));
+  geo.setIndex(idxList);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildStartFinishMesh(THREE, p0, t0, halfWidth) {
+  const nx = -t0.z;
+  const nz = t0.x;
+  const cols = 10;
+  const rows = 2;
+  const stripLen = 1.4;
+  const posList = [];
+  const colList = [];
+  const idxList = [];
+  let v = 0;
+
+  for (let r = 0; r < rows; r += 1) {
+    const z0 = (r / rows - 0.5) * stripLen;
+    const z1 = ((r + 1) / rows - 0.5) * stripLen;
+    for (let c = 0; c < cols; c += 1) {
+      const w0 = -halfWidth + (c / cols) * (halfWidth * 2);
+      const w1 = -halfWidth + ((c + 1) / cols) * (halfWidth * 2);
+      const pts = [
+        [w0, z0], [w1, z0], [w0, z1], [w1, z1],
+      ];
+      for (const [w, f] of pts) {
+        posList.push(
+          p0.x + nx * w + t0.x * f,
+          0.044,
+          p0.z + nz * w + t0.z * f,
+        );
+      }
+      const isWhite = (r + c) % 2 === 0;
+      const val = isWhite ? 0.96 : 0.08;
+      for (let k = 0; k < 4; k += 1) colList.push(val, val, val);
+      idxList.push(v, v + 1, v + 2, v + 1, v + 3, v + 2);
+      v += 4;
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(posList, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colList, 3));
+  geo.setIndex(idxList);
+  return new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+}
+
 export class SimViewController {
   constructor() {
     this.canvas = document.getElementById('sim-track-canvas');
+    this.canvasWrap = document.getElementById('sim-canvas-wrap');
+    this.fallbackEl = document.getElementById('sim-webgl-fallback');
     this.subtitleEl = document.getElementById('sim-subtitle');
     this.playBtn = document.getElementById('sim-play-btn');
     this.resetBtn = document.getElementById('sim-reset-btn');
     this.speedBtns = Array.from(document.querySelectorAll('.sim-speed-btn'));
+    this.camBtns = Array.from(document.querySelectorAll('.sim-cam-btn'));
+    this.camCar1Btn = document.getElementById('sim-cam-car1');
+    this.camCar2Btn = document.getElementById('sim-cam-car2');
+    this.tagEls = [
+      document.getElementById('sim-tag-car1'),
+      document.getElementById('sim-tag-car2'),
+    ];
 
     this.lapReadout = document.getElementById('sim-lap-readout');
     this.gapReadout = document.getElementById('sim-gap-readout');
-    this.car1Dot = document.getElementById('sim-car1-dot');
-    this.car1Name = document.getElementById('sim-car1-name');
-    this.car1Sector = document.getElementById('sim-car1-sector');
-    this.car2Dot = document.getElementById('sim-car2-dot');
-    this.car2Name = document.getElementById('sim-car2-name');
-    this.car2Sector = document.getElementById('sim-car2-sector');
+    this.carEls = [1, 2].map((idx) => ({
+      card: document.getElementById(`sim-car${idx}-card`),
+      dot: document.getElementById(`sim-car${idx}-dot`),
+      name: document.getElementById(`sim-car${idx}-name`),
+      sector: document.getElementById(`sim-car${idx}-sector`),
+      speed: document.getElementById(`sim-car${idx}-speed`),
+      gear: document.getElementById(`sim-car${idx}-gear`),
+      rpm: document.getElementById(`sim-car${idx}-rpm`),
+      throttleVal: document.getElementById(`sim-car${idx}-throttle-val`),
+      throttleBar: document.getElementById(`sim-car${idx}-throttle-bar`),
+      brake: document.getElementById(`sim-car${idx}-brake`),
+      drs: document.getElementById(`sim-car${idx}-drs`),
+    }));
 
     this.playing = false;
     this.speed = 4;
     this.elapsedSec = 0;
+    this.cameraMode = 'car1';
+    this.fps = 0;
+    this._fpsFrames = 0;
+    this._fpsLastTs = 0;
+
     this._rafId = null;
     this._lastTs = null;
-    this._tintedSegments = new Set();
+    this._webglReady = false;
+    this._trackKey = '';
+    this._curve = null;
+    this._carMeshes = [null, null];
+    this._carKey = '';
+    this._camLookTarget = null;
+    this._smoothTan = null;
+    this._camSnapNext = true;
 
+    this._initThree();
     this._bindEvents();
     this.syncFromStore();
     this.draw();
+  }
+
+  _initThree() {
+    const THREE = window.THREE;
+    if (!THREE || !this.canvas) {
+      this._showFallback();
+      return;
+    }
+
+    try {
+      this.renderer = new THREE.WebGLRenderer({
+        canvas: this.canvas,
+        antialias: true,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      this._showFallback();
+      return;
+    }
+
+    if (!this.renderer?.getContext()) {
+      this._showFallback();
+      return;
+    }
+
+    this._webglReady = true;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.shadowMap.enabled = false;
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x0b0c10);
+    this._chaseFog = new THREE.FogExp2(0x0b0c10, 0.0032);
+    this._overviewFog = new THREE.FogExp2(0x0b0c10, 0.00025);
+    this.scene.fog = this._chaseFog;
+
+    this.camera = new THREE.PerspectiveCamera(CHASE_FOV, 16 / 9, 0.5, 3200);
+    this._camLookTarget = new THREE.Vector3();
+    this._smoothTan = new THREE.Vector3(0, 0, 1);
+
+    // Night circuit lighting with clear rear-car contrast
+    this.scene.add(new THREE.HemisphereLight(0xdbeafe, 0x18181b, 0.78));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 0.95);
+    keyLight.position.set(140, 240, 110);
+    this.scene.add(keyLight);
+    const fillLight = new THREE.DirectionalLight(0xe2e8f0, 0.45);
+    fillLight.position.set(-100, 130, -120);
+    this.scene.add(fillLight);
+
+    // Dark night ground plane
+    const groundGeo = new THREE.PlaneGeometry(4800, 4800);
+    const groundMat = new THREE.MeshLambertMaterial({ color: 0x111318 });
+    const ground = new THREE.Mesh(groundGeo, groundMat);
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.y = 0;
+    this.scene.add(ground);
+
+    this._trackGroup = new THREE.Group();
+    this.scene.add(this._trackGroup);
+    this._carsGroup = new THREE.Group();
+    this.scene.add(this._carsGroup);
+  }
+
+  _showFallback() {
+    this._webglReady = false;
+    this.fallbackEl?.classList.remove('hidden');
   }
 
   _bindEvents() {
@@ -63,6 +453,14 @@ export class SimViewController {
       });
     }
 
+    for (const btn of this.camBtns) {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.simCam;
+        if (!['car1', 'car2', 'overview'].includes(mode)) return;
+        this.setCameraMode(mode);
+      });
+    }
+
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && this.playing) this.pause();
     });
@@ -70,6 +468,18 @@ export class SimViewController {
     window.addEventListener('resize', () => {
       if (store.state.viewMode === 'sim') this.draw();
     });
+  }
+
+  setCameraMode(mode) {
+    this.cameraMode = mode;
+    for (const b of this.camBtns) {
+      b.classList.toggle('active', b.dataset.simCam === mode);
+    }
+    if (this._webglReady) {
+      this.scene.fog = mode === 'overview' ? this._overviewFog : this._chaseFog;
+    }
+    this._camSnapNext = true;
+    this.draw();
   }
 
   _getCars() {
@@ -85,16 +495,133 @@ export class SimViewController {
           lapTime: Number.isFinite(t1) && t1 > 0 ? t1 : DEFAULT_CAR1.lapTime,
           color: l1.team_colour ? `#${String(l1.team_colour).replace('#', '')}` : DEFAULT_CAR1.color,
           lapId: l1.lap_id,
+          lap: l1,
         },
         {
           code: l2.driver_code || DEFAULT_CAR2.code,
           lapTime: Number.isFinite(t2) && t2 > 0 ? t2 : DEFAULT_CAR2.lapTime,
           color: l2.team_colour ? `#${String(l2.team_colour).replace('#', '')}` : DEFAULT_CAR2.color,
           lapId: l2.lap_id,
+          lap: l2,
         },
       ];
     }
-    return [{ ...DEFAULT_CAR1 }, { ...DEFAULT_CAR2 }];
+    return [
+      { ...DEFAULT_CAR1, lap: laps[0] || null },
+      { ...DEFAULT_CAR2, lap: laps[1] || null },
+    ];
+  }
+
+  _rebuildTrackIfNeeded() {
+    const THREE = window.THREE;
+    if (!this._webglReady || !THREE) return;
+    const telemetry = store.state.telemetry;
+    const laps = telemetry?.laps || [];
+    const refLap = laps.find((l) => l.lap_id === telemetry?.reference_lap_id) || laps[0];
+    const xs = refLap?.x;
+    const ys = refLap?.y;
+    if (!Array.isArray(xs) || !Array.isArray(ys) || xs.length < 10) return;
+
+    const key = `${refLap.lap_id || 'ref'}:${xs.length}:${xs[0]}:${ys[0]}`;
+    if (key === this._trackKey) return;
+    this._trackKey = key;
+
+    while (this._trackGroup.children.length > 0) {
+      const child = this._trackGroup.children.pop();
+      child.geometry?.dispose?.();
+      child.material?.dispose?.();
+    }
+
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    const n = Math.min(xs.length, ys.length);
+    for (let i = 0; i < n; i += 1) {
+      const x = Number(xs[i]);
+      const y = Number(ys[i]);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    if (!Number.isFinite(minX)) return;
+
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    const span = Math.max(1, maxX - minX, maxY - minY);
+    const scale = WORLD_SPAN / span;
+
+    const rawPts = [];
+    for (let i = 0; i < n; i += 1) {
+      const x = Number(xs[i]);
+      const y = Number(ys[i]);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      const pt = new THREE.Vector3((x - cx) * scale, 0, -(y - cy) * scale);
+      if (rawPts.length > 0 && pt.distanceTo(rawPts[rawPts.length - 1]) < 0.8) continue;
+      rawPts.push(pt);
+    }
+    // Prevent start/end overlap or backtracking twist in closed CatmullRomCurve3
+    const d01 = rawPts.length >= 2 ? rawPts[1].clone().sub(rawPts[0]).normalize() : null;
+    while (rawPts.length > 20) {
+      const last = rawPts[rawPts.length - 1];
+      const dist = last.distanceTo(rawPts[0]);
+      const toStart = rawPts[0].clone().sub(last).normalize();
+      if (dist < 6.0 || (d01 && toStart.dot(d01) < 0.35)) {
+        rawPts.pop();
+      } else {
+        break;
+      }
+    }
+    if (rawPts.length < 10) return;
+
+    this._curve = new THREE.CatmullRomCurve3(rawPts, true, 'centripetal');
+    const sampledPts = [];
+    const sampledTangents = [];
+    for (let i = 0; i < CURVE_SAMPLES; i += 1) {
+      const u = i / CURVE_SAMPLES;
+      sampledPts.push(this._curve.getPointAt(u));
+      sampledTangents.push(this._curve.getTangentAt(u).normalize());
+    }
+
+    // Asphalt ribbon
+    const asphaltGeo = buildRibbonGeometry(THREE, sampledPts, sampledTangents, TRACK_HALF_W, 0.02);
+    const asphaltMat = new THREE.MeshLambertMaterial({ color: 0x34373f, side: THREE.DoubleSide });
+    this._trackGroup.add(new THREE.Mesh(asphaltGeo, asphaltMat));
+
+    // White edge lines
+    const edgeMat = new THREE.MeshBasicMaterial({ color: 0xe5e7eb, side: THREE.DoubleSide });
+    const leftEdgeGeo = buildRibbonGeometry(THREE, sampledPts, sampledTangents, 0.16, 0.035, -(TRACK_HALF_W - 0.35));
+    const rightEdgeGeo = buildRibbonGeometry(THREE, sampledPts, sampledTangents, 0.16, 0.035, TRACK_HALF_W - 0.35);
+    this._trackGroup.add(new THREE.Mesh(leftEdgeGeo, edgeMat));
+    this._trackGroup.add(new THREE.Mesh(rightEdgeGeo, edgeMat));
+
+    // Thin red/white corner kerbs
+    const kerbGeo = buildKerbGeometry(THREE, sampledPts, sampledTangents, TRACK_HALF_W);
+    const kerbMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
+    this._trackGroup.add(new THREE.Mesh(kerbGeo, kerbMat));
+
+    // Start / Finish chequered line
+    this._trackGroup.add(buildStartFinishMesh(THREE, sampledPts[0], sampledTangents[0], TRACK_HALF_W));
+    this._camSnapNext = true;
+  }
+
+  _rebuildCarsIfNeeded(c1, c2) {
+    const THREE = window.THREE;
+    if (!this._webglReady || !THREE) return;
+    const leaderIsCar1 = c1.lapTime <= c2.lapTime;
+    const key = `${c1.color}:${c2.color}:${leaderIsCar1}`;
+    if (key === this._carKey) return;
+    this._carKey = key;
+
+    while (this._carsGroup.children.length > 0) {
+      this._carsGroup.children.pop();
+    }
+
+    this._carMeshes = [
+      createF1CarMesh(THREE, c1.color, !leaderIsCar1),
+      createF1CarMesh(THREE, c2.color, leaderIsCar1),
+    ];
+    this._carsGroup.add(this._carMeshes[0]);
+    this._carsGroup.add(this._carMeshes[1]);
   }
 
   syncFromStore() {
@@ -103,10 +630,23 @@ export class SimViewController {
       const banner = document.getElementById('active-session-banner')?.textContent || '2023 Bahrain GP';
       this.subtitleEl.textContent = `${banner} — ${c1.code} (${formatLapTime(c1.lapTime)}) vs ${c2.code} (${formatLapTime(c2.lapTime)})`;
     }
-    if (this.car1Dot) this.car1Dot.style.background = c1.color;
-    if (this.car1Name) this.car1Name.textContent = c1.code;
-    if (this.car2Dot) this.car2Dot.style.background = c2.color;
-    if (this.car2Name) this.car2Name.textContent = c2.code;
+    if (this.camCar1Btn) this.camCar1Btn.textContent = `Follow ${c1.code}`;
+    if (this.camCar2Btn) this.camCar2Btn.textContent = `Follow ${c2.code}`;
+
+    [c1, c2].forEach((car, i) => {
+      const els = this.carEls[i];
+      if (els?.card) els.card.style.setProperty('--car-accent', car.color);
+      if (els?.dot) els.dot.style.background = car.color;
+      if (els?.name) els.name.textContent = car.code;
+      const tag = this.tagEls[i];
+      if (tag) {
+        tag.textContent = car.code;
+        tag.style.setProperty('--tag-color', car.color);
+      }
+    });
+
+    this._rebuildTrackIfNeeded();
+    this._rebuildCarsIfNeeded(c1, c2);
     this._updateReadouts(c1, c2);
   }
 
@@ -115,17 +655,29 @@ export class SimViewController {
     this.playing = true;
     if (this.playBtn) this.playBtn.textContent = 'Pause';
     this._lastTs = null;
+    this._fpsFrames = 0;
+    this._fpsLastTs = performance.now();
+
     const tick = (ts) => {
       if (!this.playing || document.hidden || store.state.viewMode !== 'sim') {
         this.pause();
         return;
       }
+      let dt = 0;
       if (this._lastTs !== null) {
-        const dt = Math.min(0.1, (ts - this._lastTs) / 1000);
+        dt = Math.min(0.1, (ts - this._lastTs) / 1000);
         this.elapsedSec += dt * this.speed;
       }
       this._lastTs = ts;
-      this.draw();
+
+      this._fpsFrames += 1;
+      if (ts - this._fpsLastTs >= 500) {
+        this.fps = Math.round((this._fpsFrames * 1000) / (ts - this._fpsLastTs));
+        this._fpsFrames = 0;
+        this._fpsLastTs = ts;
+      }
+
+      this.draw(dt);
       this._rafId = window.requestAnimationFrame(tick);
     };
     this._rafId = window.requestAnimationFrame(tick);
@@ -144,13 +696,68 @@ export class SimViewController {
   reset() {
     this.pause();
     this.elapsedSec = 0;
-    this._tintedSegments.clear();
-    this.draw();
+    const [c1, c2] = this._getCars();
+    this.setCameraMode(c1.lapTime <= c2.lapTime ? 'car1' : 'car2');
   }
 
   onViewActivated() {
     this.syncFromStore();
+    this._camSnapNext = true;
     this.draw();
+  }
+
+  _updateCarTelemetry(car, pct, els) {
+    if (!els) return;
+    const secNum = pct < 0.3333 ? 1 : pct < 0.6667 ? 2 : 3;
+    if (els.sector) els.sector.textContent = `Sector ${secNum}`;
+
+    const lap = car.lap;
+    const speedVal = interpScalar(lap?.speed, pct);
+    const gearVal = interpScalar(lap?.gear, pct);
+    const rpmVal = interpScalar(lap?.rpm, pct);
+    const throttleVal = interpScalar(lap?.throttle, pct);
+    const brakeVal = interpScalar(lap?.brake, pct);
+    const drsVal = interpScalar(lap?.drs, pct);
+
+    if (els.speed) {
+      els.speed.textContent = speedVal !== null ? String(Math.round(speedVal)) : '—';
+    }
+    if (els.gear) {
+      els.gear.textContent = gearVal !== null ? String(Math.max(1, Math.min(8, Math.round(gearVal)))) : '—';
+    }
+    if (els.rpm) {
+      els.rpm.textContent = rpmVal !== null ? Math.round(rpmVal).toLocaleString('en-US') : '—';
+    }
+    if (els.throttleVal || els.throttleBar) {
+      if (throttleVal !== null) {
+        const clamped = Math.max(0, Math.min(100, Math.round(throttleVal)));
+        if (els.throttleVal) els.throttleVal.textContent = `${clamped}%`;
+        if (els.throttleBar) els.throttleBar.style.width = `${clamped}%`;
+      } else {
+        if (els.throttleVal) els.throttleVal.textContent = '—';
+        if (els.throttleBar) els.throttleBar.style.width = '0%';
+      }
+    }
+    if (els.brake) {
+      if (brakeVal === null) {
+        els.brake.textContent = 'BRAKE —';
+        els.brake.classList.remove('brake-on');
+      } else {
+        const on = brakeVal >= 0.5;
+        els.brake.textContent = on ? 'BRAKE ON' : 'BRAKE OFF';
+        els.brake.classList.toggle('brake-on', on);
+      }
+    }
+    if (els.drs) {
+      if (drsVal === null) {
+        els.drs.textContent = 'DRS —';
+        els.drs.classList.remove('drs-on');
+      } else {
+        const on = drsVal >= 0.5;
+        els.drs.textContent = on ? 'DRS ON' : 'DRS OFF';
+        els.drs.classList.toggle('drs-on', on);
+      }
+    }
   }
 
   _updateReadouts(c1, c2) {
@@ -159,168 +766,135 @@ export class SimViewController {
     const leaderLap = Math.floor(this.elapsedSec / leaderTime) + 1;
     const pct1 = (this.elapsedSec % c1.lapTime) / c1.lapTime;
     const pct2 = (this.elapsedSec % c2.lapTime) / c2.lapTime;
-    const sec1 = pct1 < 0.3333 ? 1 : pct1 < 0.6667 ? 2 : 3;
-    const sec2 = pct2 < 0.3333 ? 1 : pct2 < 0.6667 ? 2 : 3;
     const gapSec = Math.abs(this.elapsedSec / c1.lapTime - this.elapsedSec / c2.lapTime) * slowerTime;
 
     if (this.lapReadout) this.lapReadout.textContent = `Lap ${leaderLap}`;
     if (this.gapReadout) this.gapReadout.textContent = `+${gapSec.toFixed(3)}s`;
-    if (this.car1Sector) this.car1Sector.textContent = `Sector ${sec1}`;
-    if (this.car2Sector) this.car2Sector.textContent = `Sector ${sec2}`;
+
+    this._updateCarTelemetry(c1, pct1, this.carEls[0]);
+    this._updateCarTelemetry(c2, pct2, this.carEls[1]);
   }
 
-  _samplePoint(xs, ys, pct) {
-    const n = Math.min(xs.length, ys.length);
-    if (n === 0) return null;
-    const idx = Math.min(n - 1, Math.max(0, Math.floor(pct * (n - 1))));
-    return [Number(xs[idx]), Number(ys[idx])];
+  _projectTag(worldPos, width, height) {
+    if (!worldPos) return null;
+    const THREE = window.THREE;
+    const v = new THREE.Vector3(worldPos.x, worldPos.y + 2.35, worldPos.z);
+    v.project(this.camera);
+    if (v.z > 1 || v.z < -1) return null;
+    const sx = (v.x * 0.5 + 0.5) * width;
+    const sy = (-v.y * 0.5 + 0.5) * height;
+    if (sx < -30 || sx > width + 30 || sy < -20 || sy > height + 20) return null;
+    return {
+      x: Math.max(28, Math.min(width - 28, sx)),
+      y: Math.max(26, Math.min(height - 8, sy)),
+    };
   }
 
-  draw() {
-    if (!this.canvas) return;
-    const rect = this.canvas.getBoundingClientRect();
-    const width = Math.max(100, Math.floor(rect.width));
-    const height = Math.max(100, Math.floor(rect.height));
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    if (this.canvas.width !== width * dpr || this.canvas.height !== height * dpr) {
-      this.canvas.width = width * dpr;
-      this.canvas.height = height * dpr;
+  _updateProjectedTags(poses, width, height) {
+    const p1 = this._projectTag(poses[0]?.pos, width, height);
+    const p2 = this._projectTag(poses[1]?.pos, width, height);
+    if (p1 && p2 && Math.abs(p1.x - p2.x) < 46 && Math.abs(p1.y - p2.y) < 22) {
+      p2.y = Math.max(22, p1.y - 24);
     }
-    const ctx = this.canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    [p1, p2].forEach((pt, idx) => {
+      const el = this.tagEls[idx];
+      if (!el) return;
+      if (!pt) {
+        el.classList.add('hidden');
+      } else {
+        el.classList.remove('hidden');
+        el.style.left = `${pt.x}px`;
+        el.style.top = `${pt.y}px`;
+      }
+    });
+  }
 
-    ctx.fillStyle = '#181818';
-    ctx.fillRect(0, 0, width, height);
-
+  draw(dt = 0) {
     const [c1, c2] = this._getCars();
     this._updateReadouts(c1, c2);
 
-    const trackMap = store.state.telemetry?.track_map;
-    const segments = trackMap?.segments || [];
-    const laps = store.state.telemetry?.laps || [];
+    if (!this._webglReady || !this.canvasWrap || !this.renderer) return;
+    const rect = this.canvasWrap.getBoundingClientRect();
+    const width = Math.max(100, Math.floor(rect.width));
+    const height = Math.max(100, Math.floor(rect.height));
 
-    if (!trackMap?.has_coordinates || segments.length === 0) {
-      ctx.fillStyle = '#9ca3af';
-      ctx.font = '600 13px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('Loading circuit geometry…', width / 2, height / 2);
-      return;
-    }
+    this.renderer.setSize(width, height, false);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
 
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const seg of segments) {
-      const xs = seg.x || [], ys = seg.y || [];
-      for (let i = 0; i < Math.min(xs.length, ys.length); i += 1) {
-        const x = Number(xs[i]), y = Number(ys[i]);
-        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
+    if (!this._curve) {
+      this._rebuildTrackIfNeeded();
+      if (!this._curve) {
+        this.renderer.render(this.scene, this.camera);
+        return;
       }
     }
-    if (!Number.isFinite(minX)) return;
 
-    const pad = 26;
-    const spanX = Math.max(1, maxX - minX);
-    const spanY = Math.max(1, maxY - minY);
-    const scale = Math.min((width - pad * 2) / spanX, (height - pad * 2) / spanY);
-    const offsetX = (width - spanX * scale) / 2;
-    const offsetY = (height - spanY * scale) / 2;
-    const toScreen = (x, y) => [offsetX + (Number(x) - minX) * scale, offsetY + (maxY - Number(y)) * scale];
+    this._rebuildCarsIfNeeded(c1, c2);
 
     const pct1 = (this.elapsedSec % c1.lapTime) / c1.lapTime;
     const pct2 = (this.elapsedSec % c2.lapTime) / c2.lapTime;
-    const segCount = segments.length;
-    if (this.elapsedSec > 0) {
-      this._tintedSegments.add(Math.min(segCount - 1, Math.floor(pct1 * segCount)));
-      this._tintedSegments.add(Math.min(segCount - 1, Math.floor(pct2 * segCount)));
+    const pcts = [pct1, pct2];
+    const poses = [];
+
+    const leaderIsCar1 = c1.lapTime <= c2.lapTime;
+    for (let i = 0; i < 2; i += 1) {
+      const u = ((pcts[i] % 1) + 1) % 1;
+      const pos = this._curve.getPointAt(u);
+      const tan = this._curve.getTangentAt(u).normalize();
+      // At start line before Play, stagger the ghost car slightly so it doesn't tint the leader pink
+      if (this.elapsedSec === 0 && ((i === 1 && leaderIsCar1) || (i === 0 && !leaderIsCar1))) {
+        const nx = -tan.z;
+        const nz = tan.x;
+        pos.x += nx * 1.65 - tan.x * 2.2;
+        pos.z += nz * 1.65 - tan.z * 2.2;
+      }
+      const mesh = this._carMeshes[i];
+      if (mesh) {
+        mesh.position.copy(pos);
+        mesh.lookAt(pos.x + tan.x, pos.y, pos.z + tan.z);
+      }
+      poses.push({ pos, tan });
     }
 
-    // Outer track border
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.strokeStyle = '#f1f5f9';
-    ctx.lineWidth = 11;
-    ctx.beginPath();
-    let started = false;
-    for (const seg of segments) {
-      const xs = seg.x || [], ys = seg.y || [];
-      for (let i = 0; i < Math.min(xs.length, ys.length); i += 1) {
-        const [sx, sy] = toScreen(xs[i], ys[i]);
-        if (!started) { ctx.moveTo(sx, sy); started = true; }
-        else ctx.lineTo(sx, sy);
+    const THREE = window.THREE;
+    if (this.cameraMode === 'overview') {
+      const desiredPos = new THREE.Vector3(0, WORLD_SPAN * 0.72, WORLD_SPAN * 0.56);
+      const desiredLook = new THREE.Vector3(0, 0, 0);
+      if (this._camSnapNext || dt <= 0) {
+        this.camera.position.copy(desiredPos);
+        this._camLookTarget.copy(desiredLook);
+        this._camSnapNext = false;
+      } else {
+        const alpha = 1 - Math.exp(-6 * dt);
+        this.camera.position.lerp(desiredPos, alpha);
+        this._camLookTarget.lerp(desiredLook, alpha);
       }
+      this.camera.lookAt(this._camLookTarget);
+    } else {
+      const targetIdx = this.cameraMode === 'car2' ? 1 : 0;
+      const { pos, tan } = poses[targetIdx];
+      if (this._camSnapNext || dt <= 0) {
+        this._smoothTan.copy(tan);
+        this._camSnapNext = false;
+      } else {
+        const alpha = 1 - Math.exp(-10 * dt);
+        this._smoothTan.lerp(tan, alpha).normalize();
+      }
+      this.camera.position.set(
+        pos.x - this._smoothTan.x * CHASE_CAM_BACK,
+        CHASE_CAM_HEIGHT,
+        pos.z - this._smoothTan.z * CHASE_CAM_BACK,
+      );
+      this._camLookTarget.set(
+        pos.x + this._smoothTan.x * CHASE_LOOK_AHEAD,
+        CHASE_LOOK_HEIGHT,
+        pos.z + this._smoothTan.z * CHASE_LOOK_AHEAD,
+      );
+      this.camera.lookAt(this._camLookTarget);
     }
-    ctx.stroke();
-    ctx.restore();
 
-    // Minisectors (tinted as cars pass if dominance data is present)
-    segments.forEach((seg, idx) => {
-      const xs = seg.x || [], ys = seg.y || [];
-      const n = Math.min(xs.length, ys.length);
-      if (n < 2) return;
-      let segColor = '#2a2a2a';
-      if (this._tintedSegments.has(idx) && seg.winner_id) {
-        if (seg.winner_id === c1.lapId) segColor = c1.color;
-        else if (seg.winner_id === c2.lapId) segColor = c2.color;
-      }
-      ctx.save();
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.strokeStyle = segColor;
-      ctx.lineWidth = 7;
-      ctx.beginPath();
-      for (let i = 0; i < n; i += 1) {
-        const [sx, sy] = toScreen(xs[i], ys[i]);
-        if (i === 0) ctx.moveTo(sx, sy);
-        else ctx.lineTo(sx, sy);
-      }
-      ctx.stroke();
-      ctx.restore();
-    });
-
-    // Turn numbers 1-15
-    const refLap = laps.find((l) => l.lap_id === store.state.telemetry?.reference_lap_id) || laps[0];
-    const circuitHint = document.getElementById('active-session-banner')?.textContent || '';
-    if (Array.isArray(refLap?.x) && Array.isArray(refLap?.y)) {
-      const turns = detectCircuitTurns(refLap.x, refLap.y, circuitHint);
-      ctx.save();
-      ctx.font = '800 9px monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      for (const t of turns) {
-        const [tx, ty] = toScreen(t.x, t.y);
-        ctx.fillStyle = 'rgba(24, 24, 24, 0.9)';
-        ctx.beginPath();
-        ctx.arc(tx, ty, 7.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(241, 245, 249, 0.4)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        ctx.fillStyle = '#f8fafc';
-        ctx.fillText(String(t.num), tx, ty + 0.5);
-      }
-      ctx.restore();
-
-      // Car dots
-      for (const [car, pct] of [[c2, pct2], [c1, pct1]]) {
-        const pt = this._samplePoint(refLap.x, refLap.y, pct);
-        if (!pt) continue;
-        const [cx, cy] = toScreen(pt[0], pt[1]);
-        ctx.save();
-        ctx.fillStyle = car.color;
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(cx, cy, 7, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.restore();
-      }
-    }
+    this.renderer.render(this.scene, this.camera);
+    this._updateProjectedTags(poses, width, height);
   }
 }
