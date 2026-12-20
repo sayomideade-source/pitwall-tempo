@@ -125,15 +125,27 @@ function updateBanner() {
 }
 
 function renderCatalogSelects() {
-  const events = store.state.catalog?.events || [];
+  const rawEvents = store.state.catalog?.events || [];
+  const byLabel = new Map();
+  for (const ev of rawEvents) {
+    const lbl = ev.country_name === ev.location ? `${ev.country_name} GP` : `${ev.country_name} — ${ev.location}`;
+    const existing = byLabel.get(lbl);
+    if (!existing) {
+      byLabel.set(lbl, { ev, lbl });
+    } else {
+      const hasRaceNew = (ev.sessions || []).some(isRace);
+      const hasRaceOld = (existing.ev.sessions || []).some(isRace);
+      if (hasRaceNew && !hasRaceOld) byLabel.set(lbl, { ev, lbl });
+    }
+  }
+  const events = Array.from(byLabel.values()).map((x) => x.ev);
   if (els.catalogCountBadge) els.catalogCountBadge.textContent = `${events.length} GPs`;
   if (!events.length) {
     els.eventSelect.innerHTML = '<option value="">No events found</option>';
     els.sessionSelect.innerHTML = '<option value="">No sessions</option>';
     return;
   }
-  els.eventSelect.innerHTML = events.map((ev) => {
-    const lbl = ev.country_name === ev.location ? `${ev.country_name} GP` : `${ev.country_name} — ${ev.location}`;
+  els.eventSelect.innerHTML = Array.from(byLabel.values()).map(({ ev, lbl }) => {
     return `<option value="${ev.meeting_key}" ${Number(ev.meeting_key) === Number(store.state.meetingKey) ? 'selected' : ''}>${escapeHtml(lbl)}</option>`;
   }).join('');
   const activeEv = events.find((e) => Number(e.meeting_key) === Number(store.state.meetingKey)) || events[0];

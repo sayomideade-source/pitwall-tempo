@@ -140,7 +140,10 @@ export class StrategyChartsManager {
         }
         return out.join('');
       }),
-      xAxis: makeAxis(pal, { name: 'Lap', nameLocation: 'middle', nameGap: 24, min: 1, max: maxLap, minInterval: 1 }),
+      xAxis: makeAxis(pal, {
+        name: 'Lap', nameLocation: 'middle', nameGap: 24, min: 1, max: maxLap, minInterval: 1,
+        axisLabel: { color: pal.subtext, fontFamily: 'monospace', fontSize: 11, formatter: (v) => (Number.isInteger(v) ? String(v) : '') },
+      }),
       yAxis: yPaceAxis(pal, fuelCorrectionEnabled ? 'Fuel-Corr Lap Time' : 'Raw Lap Time'),
       dataZoom: makeZoom(pal), series,
     }, true);
@@ -184,7 +187,10 @@ export class StrategyChartsManager {
         }
         return out.join('');
       }),
-      xAxis: makeAxis(pal, { name: 'Lap', nameLocation: 'middle', nameGap: 24, min: 1, max: maxLap, minInterval: 1 }),
+      xAxis: makeAxis(pal, {
+        name: 'Lap', nameLocation: 'middle', nameGap: 24, min: 1, max: maxLap, minInterval: 1,
+        axisLabel: { color: pal.subtext, fontFamily: 'monospace', fontSize: 11, formatter: (v) => (Number.isInteger(v) ? String(v) : '') },
+      }),
       yAxis: makeAxis(pal, { scale: true, name: 'Delta vs Avg Pace (s) ↑ Ahead', nameLocation: 'middle', nameRotate: 90, nameGap: 50, axisLabel: { color: pal.subtext, fontFamily: 'monospace', fontSize: 11, formatter: (v) => `${v > 0 ? '+' : ''}${Number(v).toFixed(0)}s` } }),
       dataZoom: makeZoom(pal), series,
     }, true);

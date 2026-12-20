@@ -98,7 +98,7 @@
 <article class="race-readout-card easy-readout-card" id="easy-readout-card" aria-live="polite">
 <div class="race-readout-top">
 <div class="race-readout-title-row"><span class="readout-eyebrow">RACE TAKEAWAY</span><span class="confidence-pill conf-med" id="easy-sample-pill">Analyzing…</span></div>
-<button type="button" class="btn btn-secondary btn-sm" id="easy-to-advanced-btn">Advanced View →</button>
+<button type="button" class="btn btn-secondary btn-sm" id="easy-to-advanced-btn">Advanced View</button>
 </div>
 <p class="race-readout-headline easy-headline" id="easy-headline">Loading race comparison…</p>
 <p class="easy-caveat" id="easy-caveat">Based on clean racing laps (excludes Lap 1, pit stops, and Safety Car laps). Fuel adjustment is an estimate (~0.060s/lap) and cannot separate traffic or track evolution.</p>
@@ -128,13 +128,9 @@
 <div class="panel-legend-pills"><span class="legend-chip chip-cyan" id="easy-lap-summary-chip">Fastest laps ready</span></div>
 </header>
 <div class="tel-hero-row">
+<div class="tel-hero-left">
 <div class="telemetry-lap-cards tel-hero-cards" id="easy-lap-pills">
 <div class="telemetry-empty-prompt"><span>Loading fastest-lap speed comparison…</span></div>
-</div>
-<div class="tel-hero-map tel-hero-map-clean">
-<div class="track-canvas-wrap track-canvas-hero"><canvas id="easy-track-map-canvas"></canvas></div>
-<div class="track-dominance-legend" id="easy-track-dominance-legend"></div>
-</div>
 </div>
 <div class="playback-bar gp-playback-bar easy-playback-bar">
 <div class="playback-controls">
@@ -153,13 +149,19 @@
 </div>
 </div>
 <div class="playback-live-readout easy-live-strip" id="easy-live-readout"><span class="muted-text">Press Play or drag slider to compare speed</span></div>
+</div>
+<div class="tel-hero-map tel-hero-map-clean">
+<div class="track-canvas-wrap track-canvas-hero"><canvas id="easy-track-map-canvas"></canvas></div>
+<div class="track-dominance-legend" id="easy-track-dominance-legend"></div>
+</div>
+</div>
 <div class="tel-trace-card">
 <div class="tel-trace-top-row"><span class="tel-trace-label">Speed (km/h)</span><span class="tel-zoom-hint">⌖ Click and drag to zoom</span></div>
 <div class="tel-chart tel-chart-tall" id="easy-speed-chart"></div>
 </div>
 <div class="easy-telemetry-footer">
 <span>Want throttle, braking, gear, DRS, tyre trends, and pit-window models?</span>
-<button type="button" class="btn-link" id="easy-telemetry-to-advanced-btn">Open Advanced View →</button>
+<button type="button" class="btn-link" id="easy-telemetry-to-advanced-btn">Open Advanced View</button>
 </div>
 </article>
 </section>
