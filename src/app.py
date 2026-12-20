@@ -774,6 +774,7 @@ def create_app(
                 car_data=car_data,
                 location_data=location_data,
                 lap_duration_s=lap_duration_s,
+                lap_start_iso=date_start_str,
             )
             if aligned is None:
                 continue

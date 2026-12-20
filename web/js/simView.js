@@ -341,6 +341,7 @@ export class SimViewController {
     this.canvas = document.getElementById('sim-track-canvas');
     this.canvasWrap = document.getElementById('sim-canvas-wrap');
     this.fallbackEl = document.getElementById('sim-webgl-fallback');
+    this.emptyOverlayEl = document.getElementById('sim-empty-overlay');
     this.subtitleEl = document.getElementById('sim-subtitle');
     this.playBtn = document.getElementById('sim-play-btn');
     this.resetBtn = document.getElementById('sim-reset-btn');
@@ -424,10 +425,10 @@ export class SimViewController {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0b0c10);
     this._chaseFog = new THREE.FogExp2(0x0b0c10, 0.0032);
-    this._overviewFog = new THREE.FogExp2(0x0b0c10, 0.00025);
+    this._overviewFog = new THREE.FogExp2(0x0b0c10, 0.00012);
     this.scene.fog = this._chaseFog;
 
-    this.camera = new THREE.PerspectiveCamera(CHASE_FOV, 16 / 9, 0.5, 3200);
+    this.camera = new THREE.PerspectiveCamera(CHASE_FOV, 16 / 9, 0.5, 5000);
     this._camLookTarget = new THREE.Vector3();
     this._smoothTan = new THREE.Vector3(0, 0, 1);
 
@@ -441,7 +442,7 @@ export class SimViewController {
     this.scene.add(fillLight);
 
     // Dark night ground plane
-    const groundGeo = new THREE.PlaneGeometry(4800, 4800);
+    const groundGeo = new THREE.PlaneGeometry(14000, 14000);
     const groundMat = new THREE.MeshLambertMaterial({ color: 0x111318 });
     const ground = new THREE.Mesh(groundGeo, groundMat);
     ground.rotation.x = -Math.PI / 2;
@@ -611,6 +612,8 @@ export class SimViewController {
     const cy = (minY + maxY) / 2;
     const span = Math.max(1, maxX - minX, maxY - minY);
     const scale = WORLD_SPAN / span;
+    this._trackHalfSpanX = ((maxX - minX) * scale) / 2;
+    this._trackHalfSpanZ = ((maxY - minY) * scale) / 2;
 
     const rawPts = [];
     for (let i = 0; i < n; i += 1) {
@@ -720,7 +723,70 @@ export class SimViewController {
     return Math.min(c1.lapTime, c2.lapTime);
   }
 
+  _hasComparison() {
+    return (store.state.telemetry?.laps || []).length >= 2;
+  }
+
+  _setControlsEnabled(enabled) {
+    const controls = [this.playBtn, this.resetBtn, ...this.camBtns, ...this.speedBtns];
+    for (const btn of controls) {
+      if (btn) btn.disabled = !enabled;
+    }
+  }
+
+  _renderEmptyState() {
+    this.elapsedSec = 0;
+    this.pause();
+    this._setControlsEnabled(false);
+    if (this.subtitleEl) {
+      this.subtitleEl.textContent = 'Select two drivers in the left panel to compare laps in 3D';
+    }
+    if (this.camCar1Btn) this.camCar1Btn.textContent = 'Follow Car 1';
+    if (this.camCar2Btn) this.camCar2Btn.textContent = 'Follow Car 2';
+    if (this.lapReadout) this.lapReadout.textContent = '—';
+    if (this.gapReadout) this.gapReadout.textContent = '—';
+    this.emptyOverlayEl?.classList.remove('hidden');
+    for (const tag of this.tagEls) tag?.classList.add('hidden');
+    if (this._carsGroup) this._carsGroup.visible = false;
+    if (this._trackGroup) this._trackGroup.visible = false;
+
+    this.carEls.forEach((els, idx) => {
+      if (!els) return;
+      if (els.card) els.card.style.setProperty('--car-accent', '#475569');
+      if (els.dot) els.dot.style.background = '#64748b';
+      if (els.name) els.name.textContent = `Driver ${idx + 1}`;
+      if (els.sector) els.sector.textContent = '—';
+      if (els.speed) els.speed.textContent = '—';
+      if (els.gear) els.gear.textContent = '—';
+      if (els.rpm) els.rpm.textContent = '—';
+      if (els.throttleVal) els.throttleVal.textContent = '—';
+      if (els.throttleBar) els.throttleBar.style.width = '0%';
+      if (els.brake) {
+        els.brake.textContent = 'BRAKE —';
+        els.brake.classList.remove('brake-on');
+      }
+      if (els.drs) {
+        els.drs.textContent = 'DRS —';
+        els.drs.classList.remove('drs-on');
+      }
+    });
+
+    if (this._webglReady && this.renderer && this.scene && this.camera) {
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
+
   syncFromStore() {
+    if (!this._hasComparison()) {
+      this._simKey = null;
+      this._renderEmptyState();
+      return;
+    }
+    this.emptyOverlayEl?.classList.add('hidden');
+    this._setControlsEnabled(true);
+    if (this._carsGroup) this._carsGroup.visible = true;
+    if (this._trackGroup) this._trackGroup.visible = true;
+
     const [c1, c2] = this._getCars();
     const simKey = `${c1.code}:${c1.lapTime}:${c1.lapId || ''}:${c2.code}:${c2.lapTime}:${c2.lapId || ''}`;
     if (this._simKey && this._simKey !== simKey) {
@@ -753,7 +819,7 @@ export class SimViewController {
   }
 
   play() {
-    if (this.playing) return;
+    if (this.playing || !this._hasComparison()) return;
     const [c1, c2] = this._getCars();
     const leaderTime = this._getLeaderTime(c1, c2);
     if (this.elapsedSec >= leaderTime) {
@@ -905,7 +971,8 @@ export class SimViewController {
   _projectTag(worldPos, width, height) {
     if (!worldPos) return null;
     const THREE = window.THREE;
-    const v = new THREE.Vector3(worldPos.x, worldPos.y + 1.25, worldPos.z);
+    const yOff = this.cameraMode === 'overview' ? 3.5 : 1.05;
+    const v = new THREE.Vector3(worldPos.x, worldPos.y + yOff, worldPos.z);
     v.project(this.camera);
     if (v.z > 1 || v.z < -1) return null;
     const sx = (v.x * 0.5 + 0.5) * width;
@@ -920,7 +987,7 @@ export class SimViewController {
   _updateProjectedTags(poses, width, height) {
     const p1 = this._projectTag(poses[0]?.pos, width, height);
     const p2 = this._projectTag(poses[1]?.pos, width, height);
-    if (p1 && p2 && Math.abs(p1.x - p2.x) < 46 && Math.abs(p1.y - p2.y) < 22) {
+    if (p1 && p2 && Math.abs(p1.x - p2.x) < 42 && Math.abs(p1.y - p2.y) < 18) {
       p2.y = Math.max(22, p1.y - 24);
     }
     [p1, p2].forEach((pt, idx) => {
@@ -937,6 +1004,10 @@ export class SimViewController {
   }
 
   draw(dt = 0) {
+    if (!this._hasComparison()) {
+      this._renderEmptyState();
+      return;
+    }
     const [c1, c2] = this._getCars();
     this._updateReadouts(c1, c2);
 
@@ -981,6 +1052,7 @@ export class SimViewController {
       }
       const mesh = this._carMeshes[i];
       if (mesh) {
+        mesh.scale.setScalar(this.cameraMode === 'overview' ? CAR_SCALE * 5.0 : CAR_SCALE);
         mesh.position.copy(pos);
         mesh.lookAt(pos.x + tan.x, pos.y, pos.z + tan.z);
       }
@@ -989,8 +1061,9 @@ export class SimViewController {
 
     const THREE = window.THREE;
     if (this.cameraMode === 'overview') {
-      const desiredPos = new THREE.Vector3(0, WORLD_SPAN * 0.96, WORLD_SPAN * 0.78);
-      const desiredLook = new THREE.Vector3(0, 0, WORLD_SPAN * 0.05);
+      const halfSpan = Math.max(this._trackHalfSpanX || 400, this._trackHalfSpanZ || 400, 300);
+      const desiredPos = new THREE.Vector3(0, halfSpan * 2.45, halfSpan * 0.65);
+      const desiredLook = new THREE.Vector3(0, 0, 0);
       if (this._camSnapNext || dt <= 0) {
         this.camera.position.copy(desiredPos);
         this._camLookTarget.copy(desiredLook);

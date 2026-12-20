@@ -23,6 +23,7 @@ def align_lap_telemetry(
     location_data: list[dict[str, Any]],
     lap_duration_s: float,
     grid_points: int = 250,
+    lap_start_iso: str | None = None,
 ) -> dict[str, Any] | None:
     """Align raw OpenF1 `/car_data` and `/location` samples onto a uniform distance grid (`0..100%`).
 
@@ -51,8 +52,61 @@ def align_lap_telemetry(
         return None
 
     parsed_car.sort(key=lambda item: item[0])
-    t0 = parsed_car[0][0]
-    window_car = [item for item in parsed_car if t0 <= item[0] <= t0 + lap_dur + 0.35]
+    anchor_t = _parse_iso_timestamp(lap_start_iso) if lap_start_iso else None
+    t0 = anchor_t if anchor_t is not None else parsed_car[0][0]
+
+    if anchor_t is not None:
+        in_lap = [item for item in parsed_car if t0 <= item[0] <= t0 + lap_dur]
+        before = [item for item in parsed_car if item[0] < t0]
+        after = [item for item in parsed_car if item[0] > t0 + lap_dur]
+
+        if not in_lap and not (before and after):
+            return None
+
+        window_car: list[tuple[float, dict[str, Any]]] = []
+        # Anchor exact lap start (t = t0)
+        if not in_lap or in_lap[0][0] > t0:
+            if before and in_lap:
+                b_t, b_s = before[-1]
+                a_t, a_s = in_lap[0]
+                frac = (t0 - b_t) / max(1e-9, a_t - b_t)
+                start_sample = {
+                    "speed": float(b_s.get("speed") or 0.0) + frac * (float(a_s.get("speed") or 0.0) - float(b_s.get("speed") or 0.0)),
+                    "throttle": float(b_s.get("throttle") or 0.0) + frac * (float(a_s.get("throttle") or 0.0) - float(b_s.get("throttle") or 0.0)),
+                    "brake": b_s.get("brake") if frac < 0.5 else a_s.get("brake"),
+                    "rpm": float(b_s.get("rpm") or 0.0) + frac * (float(a_s.get("rpm") or 0.0) - float(b_s.get("rpm") or 0.0)),
+                    "n_gear": b_s.get("n_gear", b_s.get("gear")) if frac < 0.5 else a_s.get("n_gear", a_s.get("gear")),
+                    "drs": b_s.get("drs") if frac < 0.5 else a_s.get("drs"),
+                }
+                window_car.append((t0, start_sample))
+            elif in_lap:
+                window_car.append((t0, in_lap[0][1]))
+            else:
+                window_car.append((t0, before[-1][1]))
+
+        window_car.extend(in_lap)
+
+        # Anchor exact lap finish (t = t0 + lap_dur)
+        t_end = t0 + lap_dur
+        if not window_car or window_car[-1][0] < t_end:
+            if window_car and after:
+                b_t, b_s = window_car[-1]
+                a_t, a_s = after[0]
+                frac = (t_end - b_t) / max(1e-9, a_t - b_t)
+                end_sample = {
+                    "speed": float(b_s.get("speed") or 0.0) + frac * (float(a_s.get("speed") or 0.0) - float(b_s.get("speed") or 0.0)),
+                    "throttle": float(b_s.get("throttle") or 0.0) + frac * (float(a_s.get("throttle") or 0.0) - float(b_s.get("throttle") or 0.0)),
+                    "brake": b_s.get("brake") if frac < 0.5 else a_s.get("brake"),
+                    "rpm": float(b_s.get("rpm") or 0.0) + frac * (float(a_s.get("rpm") or 0.0) - float(b_s.get("rpm") or 0.0)),
+                    "n_gear": b_s.get("n_gear", b_s.get("gear")) if frac < 0.5 else a_s.get("n_gear", a_s.get("gear")),
+                    "drs": b_s.get("drs") if frac < 0.5 else a_s.get("drs"),
+                }
+                window_car.append((t_end, end_sample))
+            elif window_car:
+                window_car.append((t_end, window_car[-1][1]))
+    else:
+        window_car = [item for item in parsed_car if t0 <= item[0] <= t0 + lap_dur + 0.35]
+
     if len(window_car) < 2:
         return None
 

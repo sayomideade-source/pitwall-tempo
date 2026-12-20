@@ -272,6 +272,8 @@
 .sim-3d-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .sim-3d-tag { position: absolute; top: 0; left: 0; transform: translate(-50%, -100%); font-family: var(--font-mono); font-size: 10px; font-weight: 700; color: #f8fafc; background: rgba(18, 18, 22, 0.88); border: 1.5px solid var(--tag-color, #22d3ee); border-radius: 4px; padding: 1px 6px; letter-spacing: 0.04em; white-space: nowrap; }
 .sim-3d-tag::after { content: ''; position: absolute; left: 50%; top: 100%; width: 1.5px; height: 6px; background: var(--tag-color, #22d3ee); transform: translateX(-50%); }
+.sim-empty-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; font-size: 14px; font-weight: 600; color: var(--text-muted); background: rgba(11, 12, 16, 0.78); backdrop-filter: blur(2px); }
+.sim-empty-overlay.hidden { display: none; }
 .sim-webgl-fallback { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; color: var(--text-muted); font-size: 14px; background: #181818; }
 .sim-readouts { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .sim-summary-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
@@ -377,7 +379,8 @@
   margin-bottom: 12px;
 }
 .tel-hero-left { display: flex; flex-direction: column; gap: 10px; min-width: 0; max-width: 100%; }
-@media (max-width: 1020px) { .tel-hero-row { grid-template-columns: minmax(0, 1fr); } }
+#telemetry-workspace .tel-hero-row { grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
+@media (max-width: 1020px) { .tel-hero-row, #telemetry-workspace .tel-hero-row { grid-template-columns: minmax(0, 1fr); } }
 .tel-hero-cards { margin-bottom: 0 !important; align-items: flex-start; }
 .tel-hero-map {
   background: var(--bg-elevated);

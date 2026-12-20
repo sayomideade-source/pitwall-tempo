@@ -87,3 +87,25 @@ def test_align_falls_back_when_location_missing_and_returns_none_when_empty():
     assert aligned_sparse["x"] is None and aligned_sparse["y"] is None
 
     assert align_lap_telemetry([], [], lap_duration_s=90.0) is None
+
+
+def test_align_lap_telemetry_anchors_to_lap_start_iso():
+    # Two identical-speed laps (300 km/h) with different first-sample offsets from date_start
+    # (+0.55s vs +0.10s). Anchoring to lap_start_iso must keep them aligned (zero delta spike).
+    base_car, base_loc = _synthetic_stream(90.0, base_speed=300.0, include_xy=False)
+    slower_car, _ = _synthetic_stream(90.5, base_speed=298.0, include_xy=False)
+    lap_start_iso = base_car[0]["date"]
+    delayed_car = slower_car[1:]  # starts after lap_start_iso
+
+    a1 = align_lap_telemetry(base_car, base_loc, lap_duration_s=90.0, grid_points=100, lap_start_iso=lap_start_iso)
+    a2 = align_lap_telemetry(delayed_car, base_loc, lap_duration_s=90.5, grid_points=100, lap_start_iso=lap_start_iso)
+    assert a1 is not None and a2 is not None
+    a1["lap_id"] = "14:50"
+    a1["lap_duration_s"] = 90.0
+    a2["lap_id"] = "55:37"
+    a2["lap_duration_s"] = 90.5
+
+    comp = compare_telemetry_laps([a1, a2], num_minisectors=10)
+    slower = next(l for l in comp["laps"] if l["lap_id"] == "55:37")
+    assert max(abs(d) for d in slower["delta_s"][:10]) < 0.08
+    assert round(slower["delta_s"][-1], 3) == 0.500

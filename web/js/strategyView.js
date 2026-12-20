@@ -406,7 +406,7 @@ export function renderStrategyWorkspace({ els, strategyCharts, getDriversMap, re
 
   strategyCharts.renderAll({ analysis, driversMap: getDriversMap(), fuelCorrectionEnabled, showOutliers, theme });
   renderDegradationTable(els, degs, fuelCorrectionEnabled);
-  renderIdealLapsTable(els, analysis.ideal_laps || []);
+  renderIdealLapsTable(els, analysis.ideal_laps || [], analysis.laps || []);
   renderPitCrossoverTable(els, analysis.pit_crossovers || []);
   renderStickyLapMatrix(analysis);
 }
@@ -435,15 +435,29 @@ function renderDegradationTable(els, degs, fuelCorrectionEnabled) {
   }).join('');
 }
 
-function renderIdealLapsTable(els, idealLaps) {
+function renderIdealLapsTable(els, idealLaps, allLaps = []) {
   if (!idealLaps.length) {
-    els.idealLapsTbody.innerHTML = '<tr><td colspan="7" class="empty-cell">No valid sector times recorded.</td></tr>';
+    els.idealLapsTbody.innerHTML = '<tr><td colspan="8" class="empty-cell">No valid sector times recorded.</td></tr>';
     return;
+  }
+  const cleanBestByDriver = new Map();
+  for (const lap of allLaps) {
+    if (!lap.is_clean) continue;
+    const dur = Number(lap.lap_duration);
+    if (!Number.isFinite(dur) || dur <= 0) continue;
+    const prev = cleanBestByDriver.get(lap.driver_code);
+    if (!prev || dur < prev.dur) {
+      cleanBestByDriver.set(lap.driver_code, { dur, lapNum: lap.lap_number });
+    }
   }
   const f3 = (v) => (Number.isFinite(Number(v)) ? Number(v).toFixed(3) : '—');
   els.idealLapsTbody.innerHTML = idealLaps.map((r) => {
     const gain = Number.isFinite(Number(r.potential_gain_s)) ? `-${Math.abs(Number(r.potential_gain_s)).toFixed(3)}s` : '—';
-    return `<tr><td><strong>${escapeHtml(r.driver_code)}</strong></td><td>${f3(r.best_s1_s)}s</td><td>${f3(r.best_s2_s)}s</td><td>${f3(r.best_s3_s)}s</td><td>${formatLapTime(r.best_lap_s)}</td><td><span class="theoretical-cell" title="Theoretical sum of best S1+S2+S3 from separate laps; not an actual driven lap">${formatLapTime(r.ideal_lap_s)}</span></td><td style="color:var(--accent-cyan);">${gain}</td></tr>`;
+    const cleanBest = cleanBestByDriver.get(r.driver_code);
+    const cleanCell = cleanBest
+      ? `${formatLapTime(cleanBest.dur)} <span style="color:var(--text-muted);font-size:11px;">(L${cleanBest.lapNum})</span>`
+      : '—';
+    return `<tr><td><strong>${escapeHtml(r.driver_code)}</strong></td><td>${f3(r.best_s1_s)}s</td><td>${f3(r.best_s2_s)}s</td><td>${f3(r.best_s3_s)}s</td><td>${formatLapTime(r.best_lap_s)}</td><td>${cleanCell}</td><td><span class="theoretical-cell" title="Theoretical sum of best S1+S2+S3 from separate laps; not an actual driven lap">${formatLapTime(r.ideal_lap_s)}</span></td><td style="color:var(--accent-cyan);">${gain}</td></tr>`;
   }).join('');
 }
 

@@ -124,8 +124,8 @@
 
 <article class="panel-card" id="easy-telemetry-card">
 <header class="panel-header">
-<div><h2 class="panel-title">Fastest-Lap Speed Comparison</h2><p class="panel-subtitle">25-Minisector Track Dominance &amp; Speed Trace • Full 7-channel telemetry is in Advanced View</p></div>
-<div class="panel-legend-pills"><span class="legend-chip chip-cyan" id="easy-lap-summary-chip">Fastest laps ready</span></div>
+<div><h2 class="panel-title">Fastest-Clean-Lap Speed Comparison</h2><p class="panel-subtitle">Fastest clean racing lap per driver (excludes Lap 1, pit, SC/VSC &amp; IQR outliers) • 25-Minisector Track Dominance • Full 7-channel telemetry is in Advanced View</p></div>
+<div class="panel-legend-pills"><span class="legend-chip chip-cyan" id="easy-lap-summary-chip">Fastest clean laps ready</span></div>
 </header>
 <div class="tel-hero-row">
 <div class="tel-hero-left">
@@ -191,6 +191,7 @@
 <span class="sim-3d-tag hidden" id="sim-tag-car1">ALO</span>
 <span class="sim-3d-tag hidden" id="sim-tag-car2">SAI</span>
 </div>
+<div class="sim-empty-overlay hidden" id="sim-empty-overlay">Select two drivers in the left panel to compare laps in 3D</div>
 <div class="sim-webgl-fallback hidden" id="sim-webgl-fallback">WebGL is unavailable in this browser: 3D circuit view cannot be rendered.</div>
 </div>
 <div class="sim-readouts" aria-live="polite">
@@ -326,11 +327,11 @@
 </div>
 <div class="subtable-block">
 <div class="subtable-header"><h3 class="subtable-title">Best-Sector Composite Benchmark (S1 + S2 + S3)</h3></div>
-<p class="subtable-note">Constructed benchmark summing each driver's fastest individual sectors across all timed laps; spread vs. best lap may reflect different laps or fuel loads.</p>
+<p class="subtable-note">Constructed benchmark summing each driver's fastest individual sectors across all timed laps. <strong>Best Lap (All)</strong> includes all timed laps (including IQR-flagged laps); <strong>Fastest Clean Lap</strong> is used for pace &amp; telemetry comparisons.</p>
 <div class="table-scroll">
 <table class="data-table" id="ideal-laps-table">
-<thead><tr><th>Driver</th><th>Best S1</th><th>Best S2</th><th>Best S3</th><th>Best Lap</th><th>Theoretical Composite</th><th>Gap to Best Lap</th></tr></thead>
-<tbody id="ideal-laps-tbody"><tr><td colspan="7" class="empty-cell">Loading sector splits…</td></tr></tbody>
+<thead><tr><th>Driver</th><th>Best S1</th><th>Best S2</th><th>Best S3</th><th>Best Lap (All)</th><th>Fastest Clean Lap</th><th>Theoretical Composite</th><th>Gap to Best Lap</th></tr></thead>
+<tbody id="ideal-laps-tbody"><tr><td colspan="8" class="empty-cell">Loading sector splits…</td></tr></tbody>
 </table>
 </div>
 </div>
