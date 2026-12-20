@@ -140,9 +140,9 @@ export class TelemetryStudioController {
 
     if (laps.length === 0) {
       this.els.telemetryLapCards.innerHTML =
-        '<div class="telemetry-empty-prompt"><span>No telemetry laps loaded yet. Click <strong>⚡ Compare Fastest Laps</strong> or click any lap cell in the matrix to inspect 7-channel telemetry &amp; 25-segment track dominance.</span></div>';
+        '<div class="telemetry-empty-prompt"><span>No telemetry laps loaded yet. Click <strong>Compare Fastest Laps</strong> or click any lap cell in the matrix to inspect 7-channel telemetry &amp; 25-segment track dominance.</span></div>';
       if (this.els.easyLapPills) {
-        this.els.easyLapPills.innerHTML = '<div class="telemetry-empty-prompt"><span>No laps loaded yet. Click <strong>⚡ Compare Fastest Laps</strong> in the left panel.</span></div>';
+        this.els.easyLapPills.innerHTML = '<div class="telemetry-empty-prompt"><span>No laps loaded yet. Click <strong>Compare Fastest Laps</strong> in the left panel.</span></div>';
       }
       if (this.els.easyLapSummaryChip) this.els.easyLapSummaryChip.textContent = 'No laps loaded';
       if (this.els.advLapCountPill) this.els.advLapCountPill.textContent = '0 laps';

@@ -116,16 +116,18 @@ function createF1CarMesh(THREE, hexColor, isGhost) {
   add(new THREE.BoxGeometry(0.66, 0.36, 1.85), bodyMat, 0, 0.36, 0.15);
   add(new THREE.CylinderGeometry(0.11, 0.31, 1.85, 8), bodyMat, 0, 0.29, 1.75, Math.PI / 2, 0, 0);
 
-  // Sidepods (left/right)
-  add(new THREE.BoxGeometry(0.44, 0.35, 1.65), bodyMat, -0.50, 0.33, -0.25, 0, 0.08, 0);
-  add(new THREE.BoxGeometry(0.44, 0.35, 1.65), bodyMat, 0.50, 0.33, -0.25, 0, -0.08, 0);
+  // Sidepods (tapered coke-bottle profile)
+  add(new THREE.BoxGeometry(0.40, 0.30, 0.48), bodyMat, -0.46, 0.33, 0.34, 0, 0.05, 0);
+  add(new THREE.BoxGeometry(0.40, 0.30, 0.48), bodyMat, 0.46, 0.33, 0.34, 0, -0.05, 0);
+  add(new THREE.CylinderGeometry(0.13, 0.24, 1.55, 8), bodyMat, -0.40, 0.31, -0.58, Math.PI / 2, 0.14, 0);
+  add(new THREE.CylinderGeometry(0.13, 0.24, 1.55, 8), bodyMat, 0.40, 0.31, -0.58, Math.PI / 2, -0.14, 0);
 
   // Engine cover & shark fin
-  add(new THREE.CylinderGeometry(0.12, 0.28, 1.65, 8), bodyMat, 0, 0.49, -1.15, Math.PI / 2, 0, 0);
-  add(new THREE.BoxGeometry(0.06, 0.38, 1.15), bodyMat, 0, 0.70, -1.25);
+  add(new THREE.CylinderGeometry(0.11, 0.27, 1.65, 8), bodyMat, 0, 0.49, -1.15, Math.PI / 2, 0, 0);
+  add(new THREE.BoxGeometry(0.05, 0.36, 1.15), bodyMat, 0, 0.70, -1.25);
 
   // Airbox intake & cockpit
-  add(new THREE.BoxGeometry(0.30, 0.24, 0.38), carbonMat, 0, 0.67, -0.35);
+  add(new THREE.BoxGeometry(0.28, 0.22, 0.36), carbonMat, 0, 0.67, -0.35);
   add(new THREE.BoxGeometry(0.46, 0.12, 0.72), carbonMat, 0, 0.50, 0.22);
 
   // Helmet & prominent halo hoop
@@ -138,13 +140,19 @@ function createF1CarMesh(THREE, hexColor, isGhost) {
   add(new THREE.BoxGeometry(0.06, 0.24, 0.62), carbonMat, -1.08, 0.24, 2.45);
   add(new THREE.BoxGeometry(0.06, 0.24, 0.62), carbonMat, 1.08, 0.24, 2.45);
 
-  // Rear wing, carbon flap, endplates, diffuser & rain light (key silhouette in chase cam)
-  add(new THREE.BoxGeometry(1.36, 0.08, 0.44), bodyMat, 0, 0.96, -2.28);
-  add(new THREE.BoxGeometry(1.34, 0.06, 0.30), carbonMat, 0, 0.79, -2.32);
-  add(new THREE.BoxGeometry(0.065, 0.64, 0.58), bodyMat, -0.68, 0.70, -2.28);
-  add(new THREE.BoxGeometry(0.065, 0.64, 0.58), bodyMat, 0.68, 0.70, -2.28);
-  add(new THREE.BoxGeometry(0.94, 0.20, 0.34), carbonMat, 0, 0.22, -2.26);
-  add(new THREE.BoxGeometry(0.11, 0.12, 0.08), rainLightMat, 0, 0.38, -2.44);
+  // Rear wing: cambered mainplane, DRS flap, twin swan-neck pylons, sculpted endplates, beam wing, diffuser strakes & rain light
+  add(new THREE.BoxGeometry(1.36, 0.055, 0.34), bodyMat, 0, 0.94, -2.24, -0.14, 0, 0);
+  add(new THREE.BoxGeometry(1.34, 0.045, 0.20), carbonMat, 0, 1.02, -2.36, -0.32, 0, 0);
+  add(new THREE.BoxGeometry(0.045, 0.38, 0.14), carbonMat, -0.18, 0.74, -2.18);
+  add(new THREE.BoxGeometry(0.045, 0.38, 0.14), carbonMat, 0.18, 0.74, -2.18);
+  add(new THREE.BoxGeometry(0.045, 0.60, 0.48), bodyMat, -0.68, 0.72, -2.28);
+  add(new THREE.BoxGeometry(0.045, 0.60, 0.48), bodyMat, 0.68, 0.72, -2.28);
+  add(new THREE.BoxGeometry(0.92, 0.045, 0.18), carbonMat, 0, 0.54, -2.30, -0.22, 0, 0);
+  add(new THREE.BoxGeometry(0.92, 0.14, 0.32), carbonMat, 0, 0.20, -2.24);
+  add(new THREE.BoxGeometry(0.025, 0.18, 0.26), carbonMat, -0.28, 0.21, -2.28);
+  add(new THREE.BoxGeometry(0.025, 0.18, 0.26), carbonMat, 0, 0.21, -2.28);
+  add(new THREE.BoxGeometry(0.025, 0.18, 0.26), carbonMat, 0.28, 0.21, -2.28);
+  add(new THREE.BoxGeometry(0.09, 0.10, 0.07), rainLightMat, 0, 0.37, -2.42);
 
   // Four cylinder tyres with visible metallic rims (fronts narrower than rears)
   const addWheel = (x, z, radius, width) => {
@@ -423,6 +431,34 @@ export class SimViewController {
     ground.position.y = 0;
     this.scene.add(ground);
 
+    // 1-draw-call procedural night-sky dome (horizon glow -> zenith)
+    const skyGeo = new THREE.SphereGeometry(2600, 16, 12);
+    const skyPos = skyGeo.attributes.position;
+    const skyColors = new Float32Array(skyPos.count * 3);
+    const cHorizon = new THREE.Color(0x1b2436);
+    const cMid = new THREE.Color(0x0e121c);
+    const cZenith = new THREE.Color(0x07080c);
+    const tmpCol = new THREE.Color();
+    for (let i = 0; i < skyPos.count; i++) {
+      const ny = Math.max(0, Math.min(1, skyPos.getY(i) / 2600));
+      if (ny < 0.25) {
+        tmpCol.copy(cHorizon).lerp(cMid, ny / 0.25);
+      } else {
+        tmpCol.copy(cMid).lerp(cZenith, (ny - 0.25) / 0.75);
+      }
+      skyColors[i * 3] = tmpCol.r;
+      skyColors[i * 3 + 1] = tmpCol.g;
+      skyColors[i * 3 + 2] = tmpCol.b;
+    }
+    skyGeo.setAttribute('color', new THREE.BufferAttribute(skyColors, 3));
+    const skyMat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      side: THREE.BackSide,
+      fog: false,
+      depthWrite: false,
+    });
+    this.scene.add(new THREE.Mesh(skyGeo, skyMat));
+
     this._trackGroup = new THREE.Group();
     this.scene.add(this._trackGroup);
     this._carsGroup = new THREE.Group();
@@ -468,6 +504,15 @@ export class SimViewController {
     window.addEventListener('resize', () => {
       if (store.state.viewMode === 'sim') this.draw();
     });
+
+    if (typeof window.ResizeObserver === 'function' && this.canvasWrap) {
+      this._resizeObserver = new window.ResizeObserver(() => {
+        if (store.state.viewMode === 'sim' && !this.playing) {
+          this.draw();
+        }
+      });
+      this._resizeObserver.observe(this.canvasWrap);
+    }
   }
 
   setCameraMode(mode) {
@@ -628,7 +673,7 @@ export class SimViewController {
     const [c1, c2] = this._getCars();
     if (this.subtitleEl) {
       const banner = document.getElementById('active-session-banner')?.textContent || '2023 Bahrain GP';
-      this.subtitleEl.textContent = `${banner} — ${c1.code} (${formatLapTime(c1.lapTime)}) vs ${c2.code} (${formatLapTime(c2.lapTime)})`;
+      this.subtitleEl.textContent = `${banner} · ${c1.code} (${formatLapTime(c1.lapTime)}) vs ${c2.code} (${formatLapTime(c2.lapTime)})`;
     }
     if (this.camCar1Btn) this.camCar1Btn.textContent = `Follow ${c1.code}`;
     if (this.camCar2Btn) this.camCar2Btn.textContent = `Follow ${c2.code}`;
@@ -704,6 +749,12 @@ export class SimViewController {
     this.syncFromStore();
     this._camSnapNext = true;
     this.draw();
+    window.requestAnimationFrame(() => {
+      if (store.state.viewMode === 'sim') {
+        this._camSnapNext = true;
+        this.draw();
+      }
+    });
   }
 
   _updateCarTelemetry(car, pct, els) {
@@ -778,7 +829,7 @@ export class SimViewController {
   _projectTag(worldPos, width, height) {
     if (!worldPos) return null;
     const THREE = window.THREE;
-    const v = new THREE.Vector3(worldPos.x, worldPos.y + 2.35, worldPos.z);
+    const v = new THREE.Vector3(worldPos.x, worldPos.y + 1.25, worldPos.z);
     v.project(this.camera);
     if (v.z > 1 || v.z < -1) return null;
     const sx = (v.x * 0.5 + 0.5) * width;
@@ -815,8 +866,9 @@ export class SimViewController {
 
     if (!this._webglReady || !this.canvasWrap || !this.renderer) return;
     const rect = this.canvasWrap.getBoundingClientRect();
-    const width = Math.max(100, Math.floor(rect.width));
-    const height = Math.max(100, Math.floor(rect.height));
+    if (rect.width < 10 || rect.height < 10) return;
+    const width = Math.floor(rect.width);
+    const height = Math.floor(rect.height);
 
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
@@ -859,8 +911,8 @@ export class SimViewController {
 
     const THREE = window.THREE;
     if (this.cameraMode === 'overview') {
-      const desiredPos = new THREE.Vector3(0, WORLD_SPAN * 0.72, WORLD_SPAN * 0.56);
-      const desiredLook = new THREE.Vector3(0, 0, 0);
+      const desiredPos = new THREE.Vector3(0, WORLD_SPAN * 0.96, WORLD_SPAN * 0.78);
+      const desiredLook = new THREE.Vector3(0, 0, WORLD_SPAN * 0.05);
       if (this._camSnapNext || dt <= 0) {
         this.camera.position.copy(desiredPos);
         this._camLookTarget.copy(desiredLook);

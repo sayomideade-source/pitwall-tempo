@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>PitWall Tempo — F1 Race Strategy, Tyre Degradation &amp; Telemetry Studio</title>
+<title>PitWall Tempo · F1 Race Strategy, Tyre Degradation &amp; Telemetry Studio</title>
 <link rel="stylesheet" href="/static/css/styles.css" />
 <link rel="stylesheet" href="/static/css/components.css" />
 <script src="https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js" integrity="sha384-pPi0zxBAoDu6+JXW/C68UZLvBUUtU+7zonhif43rqj7pxsGyqyqzcian2Rj37Rss" crossorigin="anonymous"></script>
@@ -25,14 +25,14 @@
 </nav>
 <div class="topbar-actions">
 <span class="status-indicator" id="global-status-pill" aria-live="polite">Ready</span>
-<button type="button" class="btn btn-ghost" id="theme-toggle" title="Toggle Theme"><span id="theme-toggle-icon" aria-hidden="true">☀</span><span id="theme-toggle-label">Light</span></button>
+<button type="button" class="btn btn-ghost" id="theme-toggle" title="Toggle Theme"><span id="theme-toggle-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg></span><span id="theme-toggle-label">Light</span></button>
 <button type="button" class="btn btn-secondary" id="export-csv-btn" title="Download cleaned session laps CSV">Export CSV</button>
 <button type="button" class="btn btn-primary" id="share-link-btn" title="Copy deep-linked URL">Share Link</button>
 </div>
 </header>
 
 <div class="app-shell">
-<button type="button" class="btn btn-secondary btn-block mobile-controls-toggle" id="mobile-controls-toggle" aria-expanded="false" aria-controls="control-rail">⚙ Session, Drivers &amp; Cleaning Controls ▾</button>
+<button type="button" class="btn btn-secondary btn-block mobile-controls-toggle" id="mobile-controls-toggle" aria-expanded="false" aria-controls="control-rail"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;margin-right:6px"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>Session, Drivers &amp; Cleaning Controls</button>
 <aside class="control-rail is-mobile-collapsed" id="control-rail" aria-label="Session and Strategy Controls">
 <section class="rail-card">
 <div class="rail-card-header"><h2 class="rail-card-title">Session Selector</h2><span class="rail-badge" id="catalog-count-badge">2023–2026</span></div>
@@ -60,7 +60,7 @@
 </div>
 <div class="teammate-legend-hint"><span class="line-sample solid"></span> Primary <span class="line-sample dashed"></span> Teammate #2</div>
 <div class="driver-grid" id="driver-grid" role="group" aria-label="Drivers"></div>
-<button type="button" class="btn btn-accent btn-block" id="compare-fastest-btn">⚡ Compare Fastest Laps</button>
+<button type="button" class="btn btn-accent btn-block" id="compare-fastest-btn"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style="vertical-align:-2px;margin-right:5px"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>Compare Fastest Laps</button>
 </section>
 
 <section class="rail-card" id="strategy-cleaning-card">
@@ -124,7 +124,7 @@
 
 <article class="panel-card" id="easy-telemetry-card">
 <header class="panel-header">
-<div><h2 class="panel-title">⚡ Fastest-Lap Speed Comparison</h2><p class="panel-subtitle">25-Minisector Track Dominance &amp; Speed Trace • Full 7-channel telemetry is in Advanced View</p></div>
+<div><h2 class="panel-title">Fastest-Lap Speed Comparison</h2><p class="panel-subtitle">25-Minisector Track Dominance &amp; Speed Trace • Full 7-channel telemetry is in Advanced View</p></div>
 <div class="panel-legend-pills"><span class="legend-chip chip-cyan" id="easy-lap-summary-chip">Fastest laps ready</span></div>
 </header>
 <div class="tel-hero-row">
@@ -166,7 +166,7 @@
 <section class="workspace-section hidden" id="sim-workspace" aria-label="Circuit Simulation">
 <article class="panel sim-panel">
 <div class="panel-header">
-<div><h2 class="panel-title">Circuit Simulation</h2><p class="panel-subtitle" id="sim-subtitle">2023 Bahrain GP — ALO (1:36.331) vs SAI (1:37.130)</p></div>
+<div><h2 class="panel-title">Circuit Simulation</h2><p class="panel-subtitle" id="sim-subtitle">2023 Bahrain GP · ALO (1:36.331) vs SAI (1:37.130)</p></div>
 <div class="sim-controls" role="group" aria-label="Simulation Playback Controls">
 <div class="sim-cam-group" role="group" aria-label="Camera Mode">
 <button type="button" class="btn btn-secondary btn-sm sim-cam-btn active" id="sim-cam-car1" data-sim-cam="car1">Follow ALO</button>
@@ -189,7 +189,7 @@
 <span class="sim-3d-tag hidden" id="sim-tag-car1">ALO</span>
 <span class="sim-3d-tag hidden" id="sim-tag-car2">SAI</span>
 </div>
-<div class="sim-webgl-fallback hidden" id="sim-webgl-fallback">WebGL is unavailable in this browser — 3D circuit view cannot be rendered.</div>
+<div class="sim-webgl-fallback hidden" id="sim-webgl-fallback">WebGL is unavailable in this browser: 3D circuit view cannot be rendered.</div>
 </div>
 <div class="sim-readouts" aria-live="polite">
 <div class="sim-summary-row">
@@ -368,7 +368,7 @@
 <header class="panel-header">
 <div><h2 class="panel-title">Distance-Aligned Telemetry &amp; 25-Minisector Track Dominance Studio</h2><p class="panel-subtitle">7 synchronized channels (0%–100% lap distance) • High-DPI circuit dominance &amp; live playback</p></div>
 <div class="panel-header-actions">
-<button type="button" class="btn btn-accent btn-sm" id="telemetry-fastest-cta">⚡ Load Fastest Laps</button>
+<button type="button" class="btn btn-accent btn-sm" id="telemetry-fastest-cta"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style="vertical-align:-1px;margin-right:4px"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>Load Fastest Laps</button>
 <button type="button" class="btn btn-ghost btn-sm" id="telemetry-clear-btn">Clear Laps</button>
 </div>
 </header>
@@ -408,55 +408,6 @@
 <div class="tel-trace-card"><div class="tel-trace-label">Gear (1-8)</div><div class="tel-chart tel-chart-short" id="tel-chart-gear"></div></div>
 <div class="tel-trace-card"><div class="tel-trace-label">RPM (rpm)</div><div class="tel-chart tel-chart-med" id="tel-chart-rpm"></div></div>
 <div class="tel-trace-card"><div class="tel-trace-label">DRS (ON/OFF)</div><div class="tel-chart tel-chart-short" id="tel-chart-drs"></div></div>
-</div>
-</article>
-</section>
-<section class="workspace-section hidden" id="sim-workspace" aria-label="Circuit Simulation">
-<article class="panel sim-panel">
-<div class="panel-header">
-<div><h2 class="panel-title">Circuit Simulation</h2><p class="panel-subtitle" id="sim-subtitle">2023 Bahrain GP — ALO (1:36.331) vs SAI (1:37.130)</p></div>
-<div class="sim-controls" role="group" aria-label="Simulation Playback Controls">
-<div class="sim-cam-group" role="group" aria-label="Camera Mode">
-<button type="button" class="btn btn-secondary btn-sm sim-cam-btn active" id="sim-cam-car1" data-sim-cam="car1">Follow ALO</button>
-<button type="button" class="btn btn-secondary btn-sm sim-cam-btn" id="sim-cam-car2" data-sim-cam="car2">Follow SAI</button>
-<button type="button" class="btn btn-secondary btn-sm sim-cam-btn" id="sim-cam-overview" data-sim-cam="overview">Overview</button>
-</div>
-<button type="button" class="btn btn-primary btn-sm" id="sim-play-btn">Play</button>
-<div class="sim-speed-group" role="group" aria-label="Simulation Speed">
-<button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="1">1x</button>
-<button type="button" class="btn btn-secondary btn-sm sim-speed-btn active" data-sim-speed="4">4x</button>
-<button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="16">16x</button>
-</div>
-<button type="button" class="btn btn-ghost btn-sm" id="sim-reset-btn">Reset</button>
-</div>
-</div>
-<div class="sim-layout">
-<div class="sim-canvas-wrap" id="sim-canvas-wrap">
-<canvas id="sim-track-canvas" aria-label="3D circuit chase simulation"></canvas>
-<div class="sim-3d-labels" id="sim-3d-labels" aria-hidden="true">
-<span class="sim-3d-tag hidden" id="sim-tag-car1">ALO</span>
-<span class="sim-3d-tag hidden" id="sim-tag-car2">SAI</span>
-</div>
-<div class="sim-webgl-fallback hidden" id="sim-webgl-fallback">WebGL is unavailable in this browser — 3D circuit view cannot be rendered.</div>
-</div>
-<div class="sim-readouts" aria-live="polite">
-<div class="sim-stat-card">
-<span class="sim-stat-label">Leader Lap</span>
-<span class="sim-stat-value" id="sim-lap-readout">Lap 1</span>
-</div>
-<div class="sim-stat-card">
-<span class="sim-stat-label">Gap</span>
-<span class="sim-stat-value" id="sim-gap-readout">+0.000s</span>
-</div>
-<div class="sim-stat-card" id="sim-car1-card">
-<span class="sim-stat-label"><span class="sim-dot" id="sim-car1-dot"></span><span id="sim-car1-name">ALO</span></span>
-<span class="sim-stat-value" id="sim-car1-sector">Sector 1</span>
-</div>
-<div class="sim-stat-card" id="sim-car2-card">
-<span class="sim-stat-label"><span class="sim-dot" id="sim-car2-dot"></span><span id="sim-car2-name">SAI</span></span>
-<span class="sim-stat-value" id="sim-car2-sector">Sector 1</span>
-</div>
-</div>
 </div>
 </article>
 </section>
