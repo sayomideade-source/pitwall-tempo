@@ -147,8 +147,14 @@ class OpenF1Client:
     def get_stints(self, session_key: int, driver_number: int) -> list[dict[str, Any]]:
         return self.get("stints", {"session_key": session_key, "driver_number": driver_number})
 
+    def get_session_stints(self, session_key: int) -> list[dict[str, Any]]:
+        return self.get("stints", {"session_key": session_key})
+
     def get_laps(self, session_key: int, driver_number: int) -> list[dict[str, Any]]:
         return self.get("laps", {"session_key": session_key, "driver_number": driver_number})
+
+    def get_session_laps(self, session_key: int) -> list[dict[str, Any]]:
+        return self.get("laps", {"session_key": session_key})
 
     def get_race_control(self, session_key: int) -> list[dict[str, Any]]:
         return self.get("race_control", {"session_key": session_key})

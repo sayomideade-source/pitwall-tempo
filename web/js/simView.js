@@ -203,6 +203,8 @@ function buildRibbonGeometry(THREE, points, tangents, halfWidth, yOffset, center
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setIndex(indices);
   geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
   return geo;
 }
 
@@ -252,10 +254,10 @@ function buildKerbGeometry(THREE, points, tangents, halfWidth) {
       const bnz = nz0 + (nz1 - nz0) * f1;
 
       posList.push(
-        ax + anx * innerOff, 0.038, az + anz * innerOff,
-        ax + anx * outerOff, 0.038, az + anz * outerOff,
-        bx + bnx * innerOff, 0.038, bz + bnz * innerOff,
-        bx + bnx * outerOff, 0.038, bz + bnz * outerOff,
+        ax + anx * innerOff, 0.065, az + anz * innerOff,
+        ax + anx * outerOff, 0.065, az + anz * outerOff,
+        bx + bnx * innerOff, 0.065, bz + bnz * innerOff,
+        bx + bnx * outerOff, 0.065, bz + bnz * outerOff,
       );
 
       const isRed = (i * subStripes + s) % 2 === 0;
@@ -274,6 +276,8 @@ function buildKerbGeometry(THREE, points, tangents, halfWidth) {
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colList, 3));
   geo.setIndex(idxList);
   geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
   return geo;
 }
 
@@ -300,7 +304,7 @@ function buildStartFinishMesh(THREE, p0, t0, halfWidth) {
       for (const [w, f] of pts) {
         posList.push(
           p0.x + nx * w + t0.x * f,
-          0.044,
+          0.075,
           p0.z + nz * w + t0.z * f,
         );
       }
@@ -316,7 +320,20 @@ function buildStartFinishMesh(THREE, p0, t0, halfWidth) {
   geo.setAttribute('position', new THREE.Float32BufferAttribute(posList, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colList, 3));
   geo.setIndex(idxList);
-  return new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  const mesh = new THREE.Mesh(
+    geo,
+    new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    }),
+  );
+  mesh.frustumCulled = false;
+  return mesh;
 }
 
 export class SimViewController {
@@ -532,8 +549,8 @@ export class SimViewController {
     if (laps.length >= 2) {
       const l1 = laps[0];
       const l2 = laps[1];
-      const t1 = Number(l1.lap_duration);
-      const t2 = Number(l2.lap_duration);
+      const t1 = Number(l1.lap_duration_s ?? l1.lap_duration);
+      const t2 = Number(l2.lap_duration_s ?? l2.lap_duration);
       return [
         {
           code: l1.driver_code || DEFAULT_CAR1.code,
@@ -628,21 +645,47 @@ export class SimViewController {
     }
 
     // Asphalt ribbon
-    const asphaltGeo = buildRibbonGeometry(THREE, sampledPts, sampledTangents, TRACK_HALF_W, 0.02);
-    const asphaltMat = new THREE.MeshLambertMaterial({ color: 0x34373f, side: THREE.DoubleSide });
-    this._trackGroup.add(new THREE.Mesh(asphaltGeo, asphaltMat));
+    const asphaltGeo = buildRibbonGeometry(THREE, sampledPts, sampledTangents, TRACK_HALF_W, 0.04);
+    const asphaltMat = new THREE.MeshLambertMaterial({
+      color: 0x34373f,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const asphaltMesh = new THREE.Mesh(asphaltGeo, asphaltMat);
+    asphaltMesh.frustumCulled = false;
+    this._trackGroup.add(asphaltMesh);
 
     // White edge lines
-    const edgeMat = new THREE.MeshBasicMaterial({ color: 0xe5e7eb, side: THREE.DoubleSide });
-    const leftEdgeGeo = buildRibbonGeometry(THREE, sampledPts, sampledTangents, 0.16, 0.035, -(TRACK_HALF_W - 0.35));
-    const rightEdgeGeo = buildRibbonGeometry(THREE, sampledPts, sampledTangents, 0.16, 0.035, TRACK_HALF_W - 0.35);
-    this._trackGroup.add(new THREE.Mesh(leftEdgeGeo, edgeMat));
-    this._trackGroup.add(new THREE.Mesh(rightEdgeGeo, edgeMat));
+    const edgeMat = new THREE.MeshBasicMaterial({
+      color: 0xe5e7eb,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const leftEdgeGeo = buildRibbonGeometry(THREE, sampledPts, sampledTangents, 0.16, 0.06, -(TRACK_HALF_W - 0.35));
+    const rightEdgeGeo = buildRibbonGeometry(THREE, sampledPts, sampledTangents, 0.16, 0.06, TRACK_HALF_W - 0.35);
+    const leftEdgeMesh = new THREE.Mesh(leftEdgeGeo, edgeMat);
+    const rightEdgeMesh = new THREE.Mesh(rightEdgeGeo, edgeMat);
+    leftEdgeMesh.frustumCulled = false;
+    rightEdgeMesh.frustumCulled = false;
+    this._trackGroup.add(leftEdgeMesh);
+    this._trackGroup.add(rightEdgeMesh);
 
     // Thin red/white corner kerbs
     const kerbGeo = buildKerbGeometry(THREE, sampledPts, sampledTangents, TRACK_HALF_W);
-    const kerbMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
-    this._trackGroup.add(new THREE.Mesh(kerbGeo, kerbMat));
+    const kerbMat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const kerbMesh = new THREE.Mesh(kerbGeo, kerbMat);
+    kerbMesh.frustumCulled = false;
+    this._trackGroup.add(kerbMesh);
 
     // Start / Finish chequered line
     this._trackGroup.add(buildStartFinishMesh(THREE, sampledPts[0], sampledTangents[0], TRACK_HALF_W));
@@ -669,8 +712,22 @@ export class SimViewController {
     this._carsGroup.add(this._carMeshes[1]);
   }
 
+  _getLeaderTime(c1, c2) {
+    if (!c1 || !c2) {
+      const [a, b] = this._getCars();
+      return Math.min(a.lapTime, b.lapTime);
+    }
+    return Math.min(c1.lapTime, c2.lapTime);
+  }
+
   syncFromStore() {
     const [c1, c2] = this._getCars();
+    const simKey = `${c1.code}:${c1.lapTime}:${c1.lapId || ''}:${c2.code}:${c2.lapTime}:${c2.lapId || ''}`;
+    if (this._simKey && this._simKey !== simKey) {
+      this.elapsedSec = 0;
+      this.pause();
+    }
+    this._simKey = simKey;
     if (this.subtitleEl) {
       const banner = document.getElementById('active-session-banner')?.textContent || '2023 Bahrain GP';
       this.subtitleEl.textContent = `${banner} · ${c1.code} (${formatLapTime(c1.lapTime)}) vs ${c2.code} (${formatLapTime(c2.lapTime)})`;
@@ -697,6 +754,11 @@ export class SimViewController {
 
   play() {
     if (this.playing) return;
+    const [c1, c2] = this._getCars();
+    const leaderTime = this._getLeaderTime(c1, c2);
+    if (this.elapsedSec >= leaderTime) {
+      this.elapsedSec = 0;
+    }
     this.playing = true;
     if (this.playBtn) this.playBtn.textContent = 'Pause';
     this._lastTs = null;
@@ -708,10 +770,12 @@ export class SimViewController {
         this.pause();
         return;
       }
+      const [car1, car2] = this._getCars();
+      const maxTime = this._getLeaderTime(car1, car2);
       let dt = 0;
       if (this._lastTs !== null) {
         dt = Math.min(0.1, (ts - this._lastTs) / 1000);
-        this.elapsedSec += dt * this.speed;
+        this.elapsedSec = Math.min(maxTime, this.elapsedSec + dt * this.speed);
       }
       this._lastTs = ts;
 
@@ -723,6 +787,10 @@ export class SimViewController {
       }
 
       this.draw(dt);
+      if (this.elapsedSec >= maxTime) {
+        this.pause();
+        return;
+      }
       this._rafId = window.requestAnimationFrame(tick);
     };
     this._rafId = window.requestAnimationFrame(tick);
@@ -730,7 +798,10 @@ export class SimViewController {
 
   pause() {
     this.playing = false;
-    if (this.playBtn) this.playBtn.textContent = 'Play';
+    const leaderTime = this._getLeaderTime();
+    if (this.playBtn) {
+      this.playBtn.textContent = this.elapsedSec >= leaderTime ? 'Replay' : 'Play';
+    }
     if (this._rafId !== null) {
       window.cancelAnimationFrame(this._rafId);
       this._rafId = null;
@@ -739,8 +810,8 @@ export class SimViewController {
   }
 
   reset() {
-    this.pause();
     this.elapsedSec = 0;
+    this.pause();
     const [c1, c2] = this._getCars();
     this.setCameraMode(c1.lapTime <= c2.lapTime ? 'car1' : 'car2');
   }
@@ -814,12 +885,17 @@ export class SimViewController {
   _updateReadouts(c1, c2) {
     const leaderTime = Math.min(c1.lapTime, c2.lapTime);
     const slowerTime = Math.max(c1.lapTime, c2.lapTime);
-    const leaderLap = Math.floor(this.elapsedSec / leaderTime) + 1;
-    const pct1 = (this.elapsedSec % c1.lapTime) / c1.lapTime;
-    const pct2 = (this.elapsedSec % c2.lapTime) / c2.lapTime;
-    const gapSec = Math.abs(this.elapsedSec / c1.lapTime - this.elapsedSec / c2.lapTime) * slowerTime;
+    const clampedElapsed = Math.max(0, Math.min(this.elapsedSec, leaderTime));
+    const pct1 = Math.max(0, Math.min(1, clampedElapsed / c1.lapTime));
+    const pct2 = Math.max(0, Math.min(1, clampedElapsed / c2.lapTime));
+    const maxGap = Math.max(0, slowerTime - leaderTime);
+    const gapSec = Math.min(maxGap, Math.abs(clampedElapsed / c1.lapTime - clampedElapsed / c2.lapTime) * slowerTime);
 
-    if (this.lapReadout) this.lapReadout.textContent = `Lap ${leaderLap}`;
+    const l1 = c1.lap?.lap_number;
+    const l2 = c2.lap?.lap_number;
+    if (this.lapReadout) {
+      this.lapReadout.textContent = l1 && l2 ? `${c1.code} L${l1} vs ${c2.code} L${l2}` : `${c1.code} vs ${c2.code}`;
+    }
     if (this.gapReadout) this.gapReadout.textContent = `+${gapSec.toFixed(3)}s`;
 
     this._updateCarTelemetry(c1, pct1, this.carEls[0]);
@@ -884,14 +960,16 @@ export class SimViewController {
 
     this._rebuildCarsIfNeeded(c1, c2);
 
-    const pct1 = (this.elapsedSec % c1.lapTime) / c1.lapTime;
-    const pct2 = (this.elapsedSec % c2.lapTime) / c2.lapTime;
+    const leaderTime = this._getLeaderTime(c1, c2);
+    const clampedElapsed = Math.max(0, Math.min(this.elapsedSec, leaderTime));
+    const pct1 = Math.max(0, Math.min(1, clampedElapsed / c1.lapTime));
+    const pct2 = Math.max(0, Math.min(1, clampedElapsed / c2.lapTime));
     const pcts = [pct1, pct2];
     const poses = [];
 
     const leaderIsCar1 = c1.lapTime <= c2.lapTime;
     for (let i = 0; i < 2; i += 1) {
-      const u = ((pcts[i] % 1) + 1) % 1;
+      const u = pcts[i] >= 1 ? 0 : pcts[i];
       const pos = this._curve.getPointAt(u);
       const tan = this._curve.getTangentAt(u).normalize();
       // At start line before Play, stagger the ghost car slightly so it doesn't tint the leader pink

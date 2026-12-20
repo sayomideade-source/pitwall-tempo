@@ -278,6 +278,7 @@
 .sim-stat-card { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 9px 12px; display: flex; flex-direction: column; gap: 3px; }
 .sim-stat-label { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; display: flex; align-items: center; gap: 6px; font-weight: 700; }
 .sim-stat-value { font-size: 16px; font-weight: 700; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+#sim-lap-readout { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sim-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
 .sim-driver-card { background: var(--bg-surface); border: 1px solid color-mix(in srgb, var(--car-accent, #da291c) 55%, var(--border-subtle)); border-radius: 8px; padding: 11px 12px; display: flex; flex-direction: column; gap: 8px; }
 .sim-driver-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

@@ -1,4 +1,4 @@
-import { fetchCatalog, fetchSessionDrivers, fetchSessionAnalysis } from './api.js';
+import { fetchCatalog, fetchSessionDrivers, fetchSessionAnalysis, fetchTopDrivers } from './api.js';
 import { store, normalizeHexColor } from './state.js';
 import { StrategyChartsManager } from './charts.js';
 import { TelemetryChartsManager } from './telemetryCharts.js';
@@ -10,6 +10,7 @@ import { TelemetryStudioController, resolveTelemetryLapColors } from './telemetr
 
 const els = queryAppElements();
 let analysisAbort = null;
+let topDriversAbort = null;
 let fuelTimer = null;
 let pitTimer = null;
 
@@ -157,14 +158,14 @@ function renderCatalogSelects() {
 
 function drawDrivers() { renderDriverGrid({ els }); }
 
-async function refreshAnalysis() {
+async function refreshAnalysis({ keepLoading = false } = {}) {
   const { sessionKey, selectedDrivers, fuelEffect, iqrK, pitLoss } = store.state;
-  if (!sessionKey) return;
+  if (!sessionKey) return false;
   if (!selectedDrivers.length) {
     store.update({ analysis: null }, { syncUrl: true });
     renderStrategy();
     setStatus('Select drivers', false);
-    return;
+    return false;
   }
   analysisAbort?.abort();
   analysisAbort = new AbortController();
@@ -175,9 +176,27 @@ async function refreshAnalysis() {
     store.update({ analysis }, { syncUrl: true });
     updateBanner();
     renderStrategy();
-    setStatus('Ready', false);
+    if (!keepLoading) setStatus('Ready', false);
+    return true;
   } catch (err) {
     if (err.name !== 'AbortError') { setStatus('Error', false); showError(`Analysis error: ${err.message}`); }
+    return false;
+  }
+}
+
+async function syncAnalysisAndTelemetry({ autoCompare = true } = {}) {
+  if (!store.state.selectedDrivers.length) {
+    analysisAbort?.abort();
+    store.update({ analysis: null, telemetryLapIds: [], telemetry: null }, { syncUrl: true });
+    renderStrategy();
+    telCtrl.clearComparison({ syncUrl: true });
+    setStatus('Select drivers', false);
+    return;
+  }
+  const ok = await refreshAnalysis({ keepLoading: autoCompare });
+  if (!ok) return;
+  if (autoCompare) {
+    await telCtrl.compareFastestLaps({ scroll: false, switchView: false });
   }
 }
 
@@ -196,9 +215,12 @@ async function loadSession(sessionKey, { autoTel = false } = {}) {
     if (!active.length && roster.length) active = valid.has(14) && valid.has(55) ? [14, 55] : roster.slice(0, Math.min(2, roster.length)).map((d) => d.driver_number);
     store.update({ sessionKey: Number(sessionKey), driversRoster: roster, selectedDrivers: active });
     drawDrivers();
-    await refreshAnalysis();
+    const shouldAutoCompare = !autoTel && active.length > 0;
+    const ok = await refreshAnalysis({ keepLoading: Boolean((autoTel && store.state.telemetryLapIds.length) || shouldAutoCompare) });
+    if (!ok) return;
     if (autoTel && store.state.telemetryLapIds.length) await telCtrl.refresh();
-    else if (!autoTel) telCtrl.render();
+    else if (shouldAutoCompare) await telCtrl.compareFastestLaps({ scroll: false, switchView: false });
+    else telCtrl.render();
   } catch (err) {
     setStatus('Error', false);
     showError(`Failed to load session ${sessionKey}: ${err.message}`);
@@ -255,15 +277,40 @@ function bindEvents() {
   els.driverGrid?.addEventListener('click', async (e) => {
     const dNum = Number.parseInt(e.target.closest('.driver-tile')?.dataset?.driver, 10);
     if (!Number.isFinite(dNum)) return;
+    topDriversAbort?.abort();
     const cur = store.state.selectedDrivers.slice();
     const idx = cur.indexOf(dNum);
     if (idx >= 0) cur.splice(idx, 1); else cur.push(dNum);
     store.update({ selectedDrivers: cur });
     drawDrivers();
-    await refreshAnalysis();
+    await syncAnalysisAndTelemetry();
   });
-  els.resetDriversBtn?.addEventListener('click', async () => { store.update({ selectedDrivers: store.state.driversRoster.slice(0, 2).map((d) => d.driver_number) }); drawDrivers(); await refreshAnalysis(); });
-  els.clearDriversBtn?.addEventListener('click', async () => { store.update({ selectedDrivers: [] }); drawDrivers(); await refreshAnalysis(); });
+  els.resetDriversBtn?.addEventListener('click', async () => {
+    if (!store.state.sessionKey) return;
+    topDriversAbort?.abort();
+    topDriversAbort = new AbortController();
+    setStatus('Finding top 2 drivers…', true);
+    showError('');
+    try {
+      const resp = await fetchTopDrivers(store.state.sessionKey, 2, topDriversAbort.signal);
+      const topIds = (resp.driver_numbers || []).map(Number).filter((n) => Number.isFinite(n));
+      const fallback = store.state.driversRoster.slice(0, 2).map((d) => d.driver_number);
+      store.update({ selectedDrivers: topIds.length ? topIds : fallback });
+      drawDrivers();
+      await syncAnalysisAndTelemetry();
+    } catch (err) {
+      if (err.name !== 'AbortError') {
+        setStatus('Error', false);
+        showError(`Top 2 lookup failed: ${err.message}`);
+      }
+    }
+  });
+  els.clearDriversBtn?.addEventListener('click', async () => {
+    topDriversAbort?.abort();
+    store.update({ selectedDrivers: [] });
+    drawDrivers();
+    await syncAnalysisAndTelemetry();
+  });
 
   els.fuelToggle?.addEventListener('change', (e) => {
     const on = Boolean(e.target.checked);

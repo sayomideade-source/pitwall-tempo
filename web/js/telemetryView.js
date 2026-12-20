@@ -65,16 +65,25 @@ export class TelemetryStudioController {
     await this.refresh();
   }
 
-  async compareFastestLaps({ scroll = true } = {}) {
+  clearComparison({ syncUrl = true } = {}) {
+    this.stopPlayback();
+    if (this.telemetryAbort) this.telemetryAbort.abort();
+    store.update({ telemetryLapIds: [], telemetry: null }, { syncUrl });
+    this.render();
+    this.onMatrixSync();
+  }
+
+  async compareFastestLaps({ scroll = true, switchView = true } = {}) {
     const laps = store.state.analysis?.laps || [];
     const selectedDrivers = store.state.selectedDrivers;
     if (!laps.length || !selectedDrivers.length) {
-      this.showToast('Select at least one driver first');
+      this.clearComparison();
+      if (scroll) this.showToast('Select at least one driver first');
       return;
     }
 
     const tokens = [];
-    for (const dNum of selectedDrivers) {
+    for (const dNum of selectedDrivers.slice(0, 6)) {
       const dLaps = laps.filter(
         (l) => Number(l.driver_number) === Number(dNum) && Number.isFinite(Number(l.lap_duration))
       );
@@ -86,13 +95,18 @@ export class TelemetryStudioController {
     }
 
     if (!tokens.length) {
-      this.showToast('No valid timed laps found for selected drivers');
+      this.clearComparison();
+      if (scroll) this.showToast('No valid timed laps found for selected drivers');
       return;
     }
 
-    const nextView = store.state.viewMode === 'strategy' ? 'combined' : store.state.viewMode;
-    store.update({ telemetryLapIds: tokens, viewMode: nextView });
-    this.applyViewMode(nextView);
+    if (switchView) {
+      const nextView = store.state.viewMode === 'strategy' ? 'combined' : store.state.viewMode;
+      store.update({ telemetryLapIds: tokens, viewMode: nextView });
+      this.applyViewMode(nextView);
+    } else {
+      store.update({ telemetryLapIds: tokens });
+    }
     this.onMatrixSync();
     if (scroll) this.els.telemetryWorkspace?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     await this.refresh();

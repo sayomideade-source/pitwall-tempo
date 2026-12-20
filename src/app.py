@@ -118,6 +118,132 @@ def _build_session_drivers(client: OpenF1Client, session_key: int) -> list[dict[
     return normalized
 
 
+def _build_driver_laps_from_raw(
+    laps: list[dict[str, Any]],
+    stints: list[dict[str, Any]],
+    driver_number: int,
+    driver_meta: dict[str, Any],
+) -> pd.DataFrame:
+    """Merge pre-fetched laps and stints for one driver into a per-lap DataFrame."""
+    if not laps or not stints:
+        return pd.DataFrame()
+    df_laps = pd.DataFrame(laps).sort_values("lap_number").reset_index(drop=True)
+    valid_stints = [s for s in stints if s.get("stint_number") is not None]
+    if not valid_stints:
+        return pd.DataFrame()
+
+    stints_sorted = sorted(valid_stints, key=lambda s: int(s["stint_number"]))
+    max_stint = max(int(s["stint_number"]) for s in stints_sorted)
+    max_lap_in_df = int(df_laps["lap_number"].max()) if not df_laps.empty else 0
+
+    stint_rows = []
+    for s in stints_sorted:
+        if s.get("lap_start") is None:
+            continue
+        lap_start = int(s["lap_start"])
+        lap_end = int(s["lap_end"]) if s.get("lap_end") is not None else max_lap_in_df
+        if lap_end < lap_start:
+            continue
+        stint_num = int(s["stint_number"])
+        tyre_age_start = int(s.get("tyre_age_at_start") or 0)
+        for lap_num in range(lap_start, lap_end + 1):
+            stint_rows.append(
+                {
+                    "lap_number": lap_num,
+                    "stint_number": stint_num,
+                    "compound": s.get("compound") or "UNKNOWN",
+                    "tyre_age": tyre_age_start + (lap_num - lap_start),
+                    "is_pit_in_lap": (lap_num == lap_end) and (stint_num < max_stint),
+                    "is_stint_out_lap": (lap_num == lap_start) and (stint_num > 1),
+                }
+            )
+
+    if stint_rows:
+        df_stints = pd.DataFrame(stint_rows).drop_duplicates(subset=["lap_number"], keep="last")
+    else:
+        df_stints = pd.DataFrame(
+            columns=["lap_number", "stint_number", "compound", "tyre_age", "is_pit_in_lap", "is_stint_out_lap"]
+        )
+
+    df = df_laps.merge(df_stints, on="lap_number", how="left")
+    df["driver_number"] = driver_number
+    df["driver_code"] = driver_meta.get("driver_code", str(driver_number))
+    pit_out_raw = (
+        df["is_pit_out_lap"]
+        if "is_pit_out_lap" in df.columns
+        else pd.Series(False, index=df.index)
+    )
+    df["is_pit_out_lap"] = pit_out_raw.fillna(False).astype(bool) | df[
+        "is_stint_out_lap"
+    ].fillna(False).astype(bool)
+    df["is_pit_in_lap"] = df["is_pit_in_lap"].fillna(False).astype(bool)
+    return df
+
+
+def _compute_top_drivers(
+    client: OpenF1Client, session_key: int, limit: int = 2
+) -> list[dict[str, Any]]:
+    """Rank session drivers by fastest clean lap duration (ascending)."""
+    roster = _build_session_drivers(client, session_key)
+    if not roster:
+        return []
+
+    race_control = client.get_race_control(session_key) or []
+    neutralized = get_neutralized_laps(race_control)
+
+    laps_by_drv: dict[int, list[dict[str, Any]]] = {}
+    stints_by_drv: dict[int, list[dict[str, Any]]] = {}
+
+    if hasattr(client, "get_session_laps") and hasattr(client, "get_session_stints"):
+        for lap in client.get_session_laps(session_key) or []:
+            dn = lap.get("driver_number")
+            if dn is not None:
+                laps_by_drv.setdefault(int(dn), []).append(lap)
+        for stint in client.get_session_stints(session_key) or []:
+            dn = stint.get("driver_number")
+            if dn is not None:
+                stints_by_drv.setdefault(int(dn), []).append(stint)
+    else:
+        for d in roster:
+            dn = int(d["driver_number"])
+            laps_by_drv[dn] = client.get_laps(session_key, dn) or []
+            stints_by_drv[dn] = client.get_stints(session_key, dn) or []
+
+    ranked: list[tuple[int, float, int, int | None, dict[str, Any]]] = []
+    for d in roster:
+        dn = int(d["driver_number"])
+        df_drv = _build_driver_laps_from_raw(
+            laps_by_drv.get(dn, []), stints_by_drv.get(dn, []), dn, d
+        )
+        if df_drv.empty:
+            ranked.append((2, float("inf"), dn, None, d))
+            continue
+        cleaned = clean_laps(df_drv, neutralized)
+        clean_valid = cleaned[cleaned["is_clean"] & cleaned["lap_duration"].notna()]
+        if not clean_valid.empty:
+            best = clean_valid.sort_values("lap_duration", ascending=True).iloc[0]
+            ranked.append((0, float(best["lap_duration"]), dn, int(best["lap_number"]), d))
+            continue
+        any_valid = cleaned[cleaned["lap_duration"].notna()]
+        if not any_valid.empty:
+            best = any_valid.sort_values("lap_duration", ascending=True).iloc[0]
+            ranked.append((1, float(best["lap_duration"]), dn, int(best["lap_number"]), d))
+        else:
+            ranked.append((2, float("inf"), dn, None, d))
+
+    ranked.sort(key=lambda item: (item[0], item[1], item[2]))
+    results: list[dict[str, Any]] = []
+    for tier, best_s, dn, lap_num, d in ranked[: max(1, limit)]:
+        results.append(
+            {
+                **d,
+                "fastest_clean_lap_s": round(best_s, 3) if tier == 0 and math.isfinite(best_s) else None,
+                "fastest_lap_number": lap_num,
+            }
+        )
+    return results
+
+
 def _parse_driver_numbers(drivers_param: str) -> list[int]:
     """Parse comma-separated driver numbers, raising HTTP 400 on malformed values."""
     if not drivers_param or not drivers_param.strip():
@@ -407,6 +533,23 @@ def create_app(
         drivers = _build_session_drivers(api_client, session_key)
         return JSONResponse(
             content=sanitize_records({"session_key": int(session_key), "drivers": drivers}),
+            headers=api_cache_headers,
+        )
+
+    @application.get("/api/sessions/{session_key}/top-drivers")
+    def get_session_top_drivers(
+        session_key: int = PathParam(..., ge=1),
+        limit: int = Query(2, ge=1, le=6),
+    ) -> JSONResponse:
+        top_drivers = _compute_top_drivers(api_client, session_key, limit=limit)
+        return JSONResponse(
+            content=sanitize_records(
+                {
+                    "session_key": int(session_key),
+                    "driver_numbers": [int(d["driver_number"]) for d in top_drivers],
+                    "drivers": top_drivers,
+                }
+            ),
             headers=api_cache_headers,
         )
 

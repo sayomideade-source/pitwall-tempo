@@ -415,3 +415,49 @@ def test_colour_and_driver_code_validation():
     assert drivers[55]["driver_code"] == "SAI"
     assert drivers[55]["team_colour"] == "#DA291C"
 
+
+def test_top_drivers_ranks_by_fastest_clean_lap():
+    class RankingClient(StubOpenF1Client):
+        def get_drivers(self, session_key: int):
+            return [
+                {"driver_number": 24, "name_acronym": "ZHO", "full_name": "Guanyu Zhou", "team_name": "Alfa Romeo", "team_colour": "C92D4B"},
+                {"driver_number": 14, "name_acronym": "ALO", "full_name": "Fernando Alonso", "team_name": "Aston Martin", "team_colour": "358C75"},
+                {"driver_number": 55, "name_acronym": "SAI", "full_name": "Carlos Sainz", "team_name": "Ferrari", "team_colour": "F91536"},
+            ]
+
+        def get_stints(self, session_key: int, driver_number: int):
+            return [{"stint_number": 1, "lap_start": 1, "lap_end": 5, "compound": "SOFT", "tyre_age_at_start": 0}]
+
+        def get_laps(self, session_key: int, driver_number: int):
+            # Driver 24 has a faster Lap 1 (excluded) and SC Lap 3 (excluded), slower clean laps
+            if driver_number == 24:
+                return [
+                    {"lap_number": 1, "lap_duration": 90.0, "is_pit_out_lap": False},
+                    {"lap_number": 2, "lap_duration": 98.5, "is_pit_out_lap": False},
+                    {"lap_number": 3, "lap_duration": 91.0, "is_pit_out_lap": False},
+                    {"lap_number": 4, "lap_duration": 98.2, "is_pit_out_lap": False},
+                ]
+            if driver_number == 14:
+                return [
+                    {"lap_number": 1, "lap_duration": 100.0, "is_pit_out_lap": False},
+                    {"lap_number": 2, "lap_duration": 95.4, "is_pit_out_lap": False},
+                    {"lap_number": 4, "lap_duration": 95.8, "is_pit_out_lap": False},
+                ]
+            return [
+                {"lap_number": 1, "lap_duration": 101.0, "is_pit_out_lap": False},
+                {"lap_number": 2, "lap_duration": 96.1, "is_pit_out_lap": False},
+                {"lap_number": 4, "lap_duration": 96.3, "is_pit_out_lap": False},
+            ]
+
+        def get_race_control(self, session_key: int):
+            return [{"lap_number": 3, "category": "SafetyCar", "flag": "YELLOW", "message": "SAFETY CAR DEPLOYED"}]
+
+    client = TestClient(create_app(RankingClient()))
+    res = client.get("/api/sessions/7953/top-drivers")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["driver_numbers"] == [14, 55]
+    assert body["drivers"][0]["fastest_clean_lap_s"] == 95.4
+    assert body["drivers"][1]["fastest_clean_lap_s"] == 96.1
+
+

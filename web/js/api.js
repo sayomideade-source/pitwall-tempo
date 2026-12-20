@@ -53,6 +53,11 @@ export async function fetchSessionDrivers(sessionKey, signal) {
   return fetchJson(`/api/sessions/${encodeURIComponent(sessionKey)}/drivers`, signal);
 }
 
+export async function fetchTopDrivers(sessionKey, limit = 2, signal) {
+  const params = new URLSearchParams({ limit: String(limit) });
+  return fetchJson(`/api/sessions/${encodeURIComponent(sessionKey)}/top-drivers?${params.toString()}`, signal);
+}
+
 export async function fetchSessionAnalysis(
   sessionKey,
   { drivers = [], fuelEffect = 0.06, iqrK = 1.5, pitLoss = 23.0 } = {},
