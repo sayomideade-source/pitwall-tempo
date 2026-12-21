@@ -19,6 +19,7 @@
 </div>
 </div>
 <nav class="view-switcher" role="tablist" aria-label="Workspace View Mode">
+<span class="view-tab-pill" aria-hidden="true"></span>
 <button type="button" class="view-tab active" data-view="easy" role="tab" aria-selected="true">Easy View</button>
 <button type="button" class="view-tab" data-view="combined" role="tab" aria-selected="false">Advanced View <span class="tab-count-pill" id="adv-lap-count-pill">0 laps</span></button>
 <button type="button" class="view-tab" data-view="sim" role="tab" aria-selected="false">Sim</button>
@@ -60,7 +61,7 @@
 </div>
 <div class="teammate-legend-hint" title="When two drivers from the same team are plotted, the 2nd car uses a dashed line so teammates stay distinguishable."><span class="line-sample solid"></span> 1st car in team <span class="line-sample dashed"></span> 2nd car (dashed)</div>
 <div class="driver-grid" id="driver-grid" role="group" aria-label="Drivers"></div>
-<button type="button" class="btn btn-accent btn-block" id="compare-fastest-btn"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style="vertical-align:-2px;margin-right:5px"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>Compare Fastest Laps</button>
+<button type="button" class="btn btn-accent btn-block" id="compare-fastest-btn"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style="vertical-align:-2px;margin-right:5px"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span class="btn-label-text">Compare Fastest Laps</span></button>
 </section>
 
 <section class="rail-card" id="strategy-cleaning-card">
@@ -371,7 +372,7 @@
 <header class="panel-header">
 <div><h2 class="panel-title">Distance-Aligned Telemetry &amp; 25-Minisector Track Dominance Studio</h2><p class="panel-subtitle">7 synchronized channels (0%–100% lap distance) • High-DPI circuit dominance &amp; live playback</p></div>
 <div class="panel-header-actions">
-<button type="button" class="btn btn-accent btn-sm" id="telemetry-fastest-cta"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style="vertical-align:-1px;margin-right:4px"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>Load Fastest Laps</button>
+<button type="button" class="btn btn-accent btn-sm" id="telemetry-fastest-cta"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style="vertical-align:-1px;margin-right:4px"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span class="btn-label-text">Load Fastest Laps</span></button>
 <button type="button" class="btn btn-ghost btn-sm" id="telemetry-clear-btn">Clear Laps</button>
 </div>
 </header>

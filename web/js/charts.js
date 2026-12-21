@@ -95,7 +95,12 @@ export class StrategyChartsManager {
 
   renderAll(ctx) {
     this.init();
-    if (!ctx.analysis) return;
+    if (!ctx.analysis) {
+      this.paceChart?.clear();
+      this.traceChart?.clear();
+      this.degChart?.clear();
+      return;
+    }
     this.renderRacePace(ctx);
     this.renderRaceTrace(ctx);
     this.renderDegradation(ctx);

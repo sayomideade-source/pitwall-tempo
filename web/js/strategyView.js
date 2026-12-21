@@ -9,6 +9,7 @@ import {
   formatSignedDelta,
   formatExcludeReason,
 } from './state.js';
+import { odometerUpdate } from './microInteractions.js';
 
 const byId = (id) => document.getElementById(id);
 
@@ -241,8 +242,8 @@ function renderEasyWorkspace(els, analysis, fuelCorrectionEnabled, fuelEffect) {
   if (!analysis) {
     els.easyHeadline.textContent = 'Select at least one driver to see who had the faster pace.';
     if (els.easySamplePill) { els.easySamplePill.textContent = 'Awaiting Drivers'; els.easySamplePill.className = 'confidence-pill conf-med'; }
-    if (els.easyMetricPace) els.easyMetricPace.textContent = '—';
-    if (els.easyMetricLaps) els.easyMetricLaps.textContent = '—';
+    odometerUpdate(els.easyMetricPace, '—', { animate: false });
+    odometerUpdate(els.easyMetricLaps, '—', { animate: false });
     if (els.easyMetricBasis) els.easyMetricBasis.textContent = '—';
     return;
   }
@@ -261,7 +262,7 @@ function renderEasyWorkspace(els, analysis, fuelCorrectionEnabled, fuelEffect) {
     .map(([code, vals]) => ({ code, mean: vals.reduce((a, b) => a + b, 0) / vals.length, n: vals.length }))
     .sort((a, b) => a.mean - b.mean);
 
-  if (els.easyMetricLaps) els.easyMetricLaps.textContent = `${cleanLaps.length} of ${laps.length} laps`;
+  odometerUpdate(els.easyMetricLaps, `${cleanLaps.length} of ${laps.length} laps`);
   if (els.easyCaveat) {
     els.easyCaveat.textContent = fuelCorrectionEnabled
       ? `Based on clean racing laps (excludes Lap 1, pit stops, and Safety Car laps). Fuel adjustment (${Number(fuelEffect).toFixed(3)}s/lap) is an estimate and cannot separate traffic or track evolution.`
@@ -300,23 +301,23 @@ function renderEasyWorkspace(els, analysis, fuelCorrectionEnabled, fuelEffect) {
       els.easyHeadline.textContent = fuelCorrectionEnabled
         ? `${s2Winner} was faster than ${s2Other} in Stint 2 — averaging ${adjAbs}s/lap quicker (fuel-adjusted estimate; ${rawStr}).`
         : `${s2Winner} was faster than ${s2Other} in Stint 2 — averaging ${adjAbs}s/lap quicker (raw lap times).`;
-      if (els.easyMetricPace) els.easyMetricPace.textContent = fuelCorrectionEnabled ? `${adjAbs}s/lap (est.) • ${rawStr}` : `${adjAbs}s/lap (raw)`;
+      odometerUpdate(els.easyMetricPace, fuelCorrectionEnabled ? `${adjAbs}s/lap (est.) • ${rawStr}` : `${adjAbs}s/lap (raw)`);
       if (els.easyMetricBasis) els.easyMetricBasis.textContent = `Stint 2 (${s2L1.length} vs ${s2L2.length} laps)`;
     } else {
       const rawStr = rawGap != null ? `${rawGap.toFixed(3)}s/lap raw` : 'raw unavailable';
       els.easyHeadline.textContent = fuelCorrectionEnabled
         ? `${leader.code} was faster than ${runner.code} overall — averaging ${gap.toFixed(3)}s/lap quicker (fuel-adjusted estimate; ${rawStr}).`
         : `${leader.code} was faster than ${runner.code} overall — averaging ${gap.toFixed(3)}s/lap quicker (raw lap times).`;
-      if (els.easyMetricPace) els.easyMetricPace.textContent = fuelCorrectionEnabled ? `${gap.toFixed(3)}s/lap (est.) • ${rawStr}` : `${gap.toFixed(3)}s/lap (raw)`;
+      odometerUpdate(els.easyMetricPace, fuelCorrectionEnabled ? `${gap.toFixed(3)}s/lap (est.) • ${rawStr}` : `${gap.toFixed(3)}s/lap (raw)`);
       if (els.easyMetricBasis) els.easyMetricBasis.textContent = `All stints (${leader.n} vs ${runner.n} laps)`;
     }
   } else if (driverMeans.length === 1) {
     els.easyHeadline.textContent = `${driverMeans[0].code} averaged ${formatLapTime(driverMeans[0].mean)} across ${driverMeans[0].n} clean laps.`;
-    if (els.easyMetricPace) els.easyMetricPace.textContent = formatLapTime(driverMeans[0].mean);
+    odometerUpdate(els.easyMetricPace, formatLapTime(driverMeans[0].mean));
     if (els.easyMetricBasis) els.easyMetricBasis.textContent = `Single driver (${driverMeans[0].n} laps)`;
   } else {
     els.easyHeadline.textContent = 'Not enough clean laps to summarize pace yet.';
-    if (els.easyMetricPace) els.easyMetricPace.textContent = '—';
+    odometerUpdate(els.easyMetricPace, '—', { animate: false });
     if (els.easyMetricBasis) els.easyMetricBasis.textContent = 'Insufficient clean laps';
   }
 }
@@ -335,6 +336,12 @@ export function renderStrategyWorkspace({ els, strategyCharts, getDriversMap, re
     els.degradationTbody.innerHTML = '<tr><td colspan="9" class="empty-cell">Select drivers to model stint degradation.</td></tr>';
     els.idealLapsTbody.innerHTML = '<tr><td colspan="7" class="empty-cell">Select drivers to compute sector ideals.</td></tr>';
     els.pitCrossoverTbody.innerHTML = '<tr><td colspan="8" class="empty-cell">Select drivers to estimate pit crossovers.</td></tr>';
+    if (els.kpiCleanLaps) els.kpiCleanLaps.textContent = '—';
+    if (els.kpiFuelModel) els.kpiFuelModel.textContent = '—';
+    if (els.kpiNeutralized) els.kpiNeutralized.textContent = '—';
+    if (els.kpiBestIdeal) els.kpiBestIdeal.textContent = '—';
+    if (els.kpiLowestDeg) els.kpiLowestDeg.textContent = '—';
+    strategyCharts.renderAll({ analysis: null, driversMap: getDriversMap(), fuelCorrectionEnabled, showOutliers, theme });
     els.lapMatrixThead.innerHTML = '';
     els.lapMatrixTbody.innerHTML = '<tr><td class="empty-cell">Select drivers from the left rail to view lap matrix.</td></tr>';
     return;

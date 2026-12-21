@@ -39,14 +39,20 @@ html, body {
 .brand-tag { font-family: var(--font-mono); font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 4px; background: rgba(225,29,72,0.14); color: var(--accent-red); border: 1px solid rgba(225,29,72,0.3); letter-spacing: 0.04em; }
 .brand-session-subtitle { margin: 2px 0 0; font-size: 11.5px; color: var(--text-secondary); }
 
-.view-switcher { display: inline-flex; background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 3px; gap: 3px; }
+.view-switcher { position: relative; display: inline-flex; background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 3px; gap: 3px; }
+.view-tab-pill {
+  position: absolute; top: 3px; bottom: 3px; left: 3px; width: 100px; border-radius: 6px;
+  background: var(--bg-surface); border: 1px solid var(--border-strong);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25); pointer-events: none; z-index: 0;
+  transform-origin: left center; opacity: 0;
+}
 .view-tab {
-  border: none; background: transparent; color: var(--text-secondary); font-family: inherit;
+  position: relative; z-index: 1; border: 1px solid transparent; background: transparent; color: var(--text-secondary); font-family: inherit;
   font-size: 12px; font-weight: 600; padding: 6px 13px; border-radius: 6px; cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  transition: color 0.15s ease;
 }
 .view-tab:hover { color: var(--text-primary); }
-.view-tab.active { background: var(--bg-surface); color: var(--text-primary); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25); border: 1px solid var(--border-strong); }
+.view-tab.active { color: var(--text-primary); }
 
 .topbar-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .status-indicator { font-family: var(--font-mono); font-size: 11px; padding: 4px 9px; border-radius: 999px; background: var(--bg-elevated); border: 1px solid var(--border-subtle); color: var(--text-secondary); white-space: nowrap; }
@@ -132,7 +138,7 @@ html, body {
 .cleaning-chevron { margin-left: auto; font-size: 10px; color: var(--text-secondary); }
 .cleaning-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent-emerald); flex-shrink: 0; }
 .cleaning-breakdown { display: none; margin-top: 6px; padding: 9px 10px; border-radius: 8px; background: var(--bg-elevated); border: 1px solid var(--border-strong); font-size: 11px; }
-.cleaning-pill-container.is-open .cleaning-breakdown, .cleaning-pill-container:hover .cleaning-breakdown { display: block; }
+.cleaning-pill-container.is-open .cleaning-breakdown { display: block; }
 .breakdown-row { display: flex; justify-content: space-between; padding: 2px 0; color: var(--text-secondary); }
 .breakdown-row strong { font-family: var(--font-mono); color: var(--text-primary); }
 .workspace, .workspace-section { display: flex; flex-direction: column; gap: 16px; min-width: 0; }

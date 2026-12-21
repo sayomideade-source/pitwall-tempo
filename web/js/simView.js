@@ -3,6 +3,7 @@
  * Three.js 3D night-circuit chase camera with procedural F1 cars, ghost comparison, and live telemetry.
  */
 import { store } from './state.js';
+import { odometerUpdate } from './microInteractions.js';
 
 const DEFAULT_CAR1 = { code: 'ALO', lapTime: 96.331, color: '#22d3ee' };
 const DEFAULT_CAR2 = { code: 'SAI', lapTime: 97.130, color: '#da291c' };
@@ -744,7 +745,7 @@ export class SimViewController {
     if (this.camCar1Btn) this.camCar1Btn.textContent = 'Follow Car 1';
     if (this.camCar2Btn) this.camCar2Btn.textContent = 'Follow Car 2';
     if (this.lapReadout) this.lapReadout.textContent = '—';
-    if (this.gapReadout) this.gapReadout.textContent = '—';
+    odometerUpdate(this.gapReadout, '—', { animate: false });
     this.emptyOverlayEl?.classList.remove('hidden');
     for (const tag of this.tagEls) tag?.classList.add('hidden');
     if (this._carsGroup) this._carsGroup.visible = false;
@@ -964,7 +965,8 @@ export class SimViewController {
     if (this.lapReadout) {
       this.lapReadout.textContent = l1 && l2 ? `${c1.code} L${l1} vs ${c2.code} L${l2}` : `${c1.code} vs ${c2.code}`;
     }
-    if (this.gapReadout) this.gapReadout.textContent = `+${gapSec.toFixed(3)}s`;
+    const isDiscrete = !this.playing && (this.elapsedSec === 0 || this.elapsedSec >= leaderTime);
+    odometerUpdate(this.gapReadout, `+${gapSec.toFixed(3)}s`, { animate: isDiscrete });
 
     this._updateCarTelemetry(c1, pct1, this.carEls[0]);
     this._updateCarTelemetry(c2, pct2, this.carEls[1]);

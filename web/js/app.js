@@ -7,14 +7,29 @@ import { SimViewController } from './simView.js';
 import { queryAppElements, renderStrategyWorkspace, escapeHtml } from './strategyView.js';
 import { renderStickyLapMatrix, bindMatrixEvents, exportCleanedCsv, copyShareLink, renderDriverGrid } from './matrixView.js';
 import { TelemetryStudioController, resolveTelemetryLapColors } from './telemetryView.js';
+import {
+  glideTabPill,
+  setSkeletonLoading,
+  setButtonProgress,
+  bindOriginMenu,
+  enhanceSelectWithOriginMenu,
+  bindHoldToConfirm,
+  renderStatusWithCheck,
+} from './microInteractions.js';
 
 const els = queryAppElements();
 let analysisAbort = null;
 let topDriversAbort = null;
 let fuelTimer = null;
 let pitTimer = null;
+let wasLoadingStatus = false;
 
-const setStatus = (t, on = false) => { if (els.statusPill) { els.statusPill.textContent = t; els.statusPill.classList.toggle('is-loading', Boolean(on)); } };
+const setStatus = (t, on = false) => {
+  if (!els.statusPill) return;
+  const showCheck = !on && t === 'Ready' && wasLoadingStatus;
+  wasLoadingStatus = Boolean(on);
+  renderStatusWithCheck(els.statusPill, t, { showCheck, isLoading: Boolean(on) });
+};
 const showError = (m) => { if (els.errorBanner) { if (els.errorBannerText) els.errorBannerText.textContent = m || ''; else els.errorBanner.textContent = m || ''; els.errorBanner.classList.toggle('hidden', !m); } };
 const showToast = (m) => { if (els.toastContainer) { const el = Object.assign(document.createElement('div'), { className: 'toast-item', textContent: m }); els.toastContainer.appendChild(el); window.setTimeout(() => el.remove(), 2800); } };
 
@@ -51,15 +66,19 @@ const renderStrategy = () => renderStrategyWorkspace({
   renderStickyLapMatrix: (analysis) => renderStickyLapMatrix({ analysis, els, getDriversMap }),
 });
 
-function applyViewMode(mode) {
+function applyViewMode(mode, { animatePill = true } = {}) {
   const isEasy = mode === 'easy';
   const isSim = mode === 'sim';
   const isCombined = !isEasy && !isSim;
+  let activeTab = null;
   for (const b of els.viewTabs) {
     const on = b.dataset.view === mode || (isCombined && b.dataset.view === 'combined');
     b.classList.toggle('active', on);
     b.setAttribute('aria-selected', on ? 'true' : 'false');
+    if (on) activeTab = b;
   }
+  const tablist = activeTab?.closest('.view-switcher');
+  glideTabPill(tablist, activeTab, { animate: animatePill });
   els.easyWorkspace?.classList.toggle('hidden', !isEasy);
   els.strategyWorkspace?.classList.toggle('hidden', !isCombined || mode === 'telemetry');
   els.telemetryWorkspace?.classList.toggle('hidden', !isCombined || mode === 'strategy');
@@ -77,7 +96,11 @@ function applyViewMode(mode) {
 
 const simCtrl = new SimViewController();
 store.subscribe((s, prev) => {
-  if (s.telemetry !== prev?.telemetry) simCtrl.syncFromStore();
+  if (s.telemetry !== prev?.telemetry) {
+    simCtrl.syncFromStore();
+    const activeTab = els.viewTabs.find((b) => b.classList.contains('active'));
+    glideTabPill(activeTab?.closest('.view-switcher'), activeTab, { animate: false });
+  }
 });
 
 telCtrl = new TelemetryStudioController({ els, trackMap, easyTrackMap, telemetryCharts, setStatus, showError, showToast, onMatrixSync: syncMatrix, applyViewMode });
@@ -176,6 +199,8 @@ async function refreshAnalysis({ keepLoading = false } = {}) {
   }
   analysisAbort?.abort();
   analysisAbort = new AbortController();
+  const skeletonTargets = [els.easyReadoutCard, els.easyMetricsGrid, els.easyTelemetryCard, els.strategyWorkspace, els.telemetryWorkspace];
+  setSkeletonLoading(skeletonTargets, true);
   setStatus('Analyzing pace & wear…', true);
   showError('');
   try {
@@ -183,9 +208,11 @@ async function refreshAnalysis({ keepLoading = false } = {}) {
     store.update({ analysis }, { syncUrl: true });
     updateBanner();
     renderStrategy();
+    setSkeletonLoading(skeletonTargets, false);
     if (!keepLoading) setStatus('Ready', false);
     return true;
   } catch (err) {
+    setSkeletonLoading(skeletonTargets, false);
     if (err.name !== 'AbortError') { setStatus('Error', false); showError(`Analysis error: ${err.message}`); }
     return false;
   }
@@ -297,6 +324,7 @@ function bindEvents() {
     topDriversAbort?.abort();
     topDriversAbort = new AbortController();
     setStatus('Finding top 2 drivers…', true);
+    setButtonProgress(els.resetDriversBtn, true, 'Finding…');
     showError('');
     try {
       const resp = await fetchTopDrivers(store.state.sessionKey, 2, topDriversAbort.signal);
@@ -310,13 +338,19 @@ function bindEvents() {
         setStatus('Error', false);
         showError(`Top 2 lookup failed: ${err.message}`);
       }
+    } finally {
+      setButtonProgress(els.resetDriversBtn, false);
     }
   });
-  els.clearDriversBtn?.addEventListener('click', async () => {
-    topDriversAbort?.abort();
-    store.update({ selectedDrivers: [] });
-    drawDrivers();
-    await syncAnalysisAndTelemetry();
+  bindHoldToConfirm(els.clearDriversBtn, {
+    durationMs: 650,
+    onShortPress: () => showToast('Hold Clear briefly to clear drivers'),
+    onConfirm: async () => {
+      topDriversAbort?.abort();
+      store.update({ selectedDrivers: [] });
+      drawDrivers();
+      await syncAnalysisAndTelemetry();
+    },
   });
 
   els.fuelToggle?.addEventListener('change', (e) => {
@@ -345,15 +379,23 @@ function bindEvents() {
     pitTimer = window.setTimeout(refreshAnalysis, 220);
   });
 
-  els.readoutGuideToggle?.addEventListener('click', () => {
-    const open = els.readoutGuide?.classList.toggle('hidden') === false;
-    els.readoutGuideToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-    els.readoutGuideToggle.textContent = open ? 'Hide details' : 'Model details & guide';
+  bindOriginMenu({
+    trigger: els.readoutGuideToggle,
+    menu: els.readoutGuide,
+    origin: 'top right',
+    onToggle: (open) => {
+      if (els.readoutGuideToggle) els.readoutGuideToggle.textContent = open ? 'Hide details' : 'Model details & guide';
+    },
   });
-  els.cleaningBadge?.addEventListener('click', () => {
-    const open = els.cleaningPillContainer?.classList.toggle('is-open');
-    els.cleaningBadge.setAttribute('aria-expanded', open ? 'true' : 'false');
+  bindOriginMenu({
+    trigger: els.cleaningBadge,
+    menu: els.cleaningBreakdown,
+    container: els.cleaningPillContainer,
+    origin: 'top left',
   });
+  enhanceSelectWithOriginMenu(els.yearSelect);
+  enhanceSelectWithOriginMenu(els.eventSelect);
+  enhanceSelectWithOriginMenu(els.sessionSelect);
   els.mobileControlsToggle?.addEventListener('click', () => {
     const collapsed = els.controlRail?.classList.toggle('is-mobile-collapsed');
     els.mobileControlsToggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
@@ -376,7 +418,11 @@ function bindEvents() {
 
   bindMatrixEvents({ els, onToggleLap: (t) => telCtrl.toggleLap(t) });
   telCtrl.bindEvents();
-  window.addEventListener('resize', () => { strategyCharts.resize(); telemetryCharts.resize(); trackMap.resize(); easyTrackMap.resize(); });
+  window.addEventListener('resize', () => {
+    strategyCharts.resize(); telemetryCharts.resize(); trackMap.resize(); easyTrackMap.resize();
+    const activeTab = els.viewTabs.find((b) => b.classList.contains('active'));
+    glideTabPill(activeTab?.closest('.view-switcher'), activeTab, { animate: false });
+  });
 }
 
 async function bootstrap() {

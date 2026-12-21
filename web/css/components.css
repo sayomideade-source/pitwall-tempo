@@ -437,3 +437,176 @@
   .toast-item { animation: toast-in 0.18s ease-out; }
 }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+
+/* 2. Skeleton Handoff (transform/opacity only) */
+.is-skeleton-loading { position: relative; overflow: hidden; }
+.is-skeleton-loading::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.07) 50%, transparent 100%);
+  transform: translateX(-100%);
+  opacity: 1;
+  z-index: 5;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .is-skeleton-loading::after {
+    animation: skeleton-sweep 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+  .is-revealed {
+    animation: skeleton-handoff 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+@keyframes skeleton-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+@keyframes skeleton-handoff {
+  from { opacity: 0.72; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* 3. Button-to-Progress (transform/opacity only) */
+.btn.is-btn-loading { position: relative; overflow: hidden; }
+.btn.is-btn-loading::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  width: 45%;
+  background: rgba(255, 255, 255, 0.85);
+  transform: translateX(-110%);
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .btn.is-btn-loading::after {
+    animation: btn-progress-sweep 900ms cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+}
+@keyframes btn-progress-sweep {
+  from { transform: translateX(-110%); }
+  to { transform: translateX(240%); }
+}
+
+/* 4. Origin-Aware Menus (transform/opacity only) */
+.sr-only-select {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+.origin-select-wrap { position: relative; }
+.origin-select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+}
+.origin-select-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.origin-select-chev { font-size: 10px; color: var(--text-secondary); flex-shrink: 0; }
+.origin-select-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 60;
+  max-height: 260px;
+  overflow-y: auto;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 4px;
+  box-shadow: var(--shadow-card);
+}
+.origin-select-option {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  padding: 6px 8px;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.origin-select-option:hover,
+.origin-select-option:focus-visible {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.origin-select-option.is-selected {
+  background: rgba(218, 41, 28, 0.16);
+  color: var(--text-primary);
+  font-weight: 700;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .origin-menu-panel:not(.hidden),
+  .cleaning-pill-container.is-open .cleaning-breakdown {
+    animation: origin-menu-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+@keyframes origin-menu-in {
+  from { opacity: 0; transform: scale(0.94) translateY(-4px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+/* 5. Hold-to-Confirm Clear (transform/opacity only) */
+.hold-confirm-btn {
+  position: relative;
+  overflow: hidden;
+  padding: 2px 7px !important;
+  border-radius: 4px;
+}
+.hold-confirm-fill {
+  position: absolute;
+  inset: 0;
+  background: rgba(218, 41, 28, 0.35);
+  border-radius: 4px;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition-property: transform;
+  transition-timing-function: linear;
+  pointer-events: none;
+}
+.hold-confirm-label { position: relative; z-index: 1; }
+.hold-confirm-btn.is-holding { color: var(--text-primary); }
+
+/* 6. Number Odometer (tabular-nums, transform/opacity only) */
+.odo-value { font-variant-numeric: tabular-nums; }
+.odo-digit-slot { display: inline-block; overflow: hidden; vertical-align: bottom; }
+.odo-digit-roll { display: inline-block; }
+@media (prefers-reduced-motion: no-preference) {
+  .odo-digit-roll {
+    animation: odo-roll-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+@keyframes odo-roll-in {
+  from { opacity: 0.2; transform: translateY(65%); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* 7. Checkmark Draw (SVG stroke + opacity/transform, runs once) */
+.status-indicator { display: inline-flex; align-items: center; gap: 5px; }
+.status-indicator.is-ready-check { color: var(--accent-emerald); border-color: rgba(16, 185, 129, 0.35); }
+.status-check-svg { flex-shrink: 0; }
+.status-check-circle { stroke-dasharray: 42; stroke-dashoffset: 0; }
+.status-check-tick { stroke-dasharray: 16; stroke-dashoffset: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .status-check-svg { animation: check-pop 280ms cubic-bezier(0.22, 1, 0.36, 1) 1 forwards; }
+  .status-check-circle { stroke-dashoffset: 42; animation: check-stroke 260ms cubic-bezier(0.22, 1, 0.36, 1) 1 forwards; }
+  .status-check-tick { stroke-dashoffset: 16; animation: check-stroke 200ms 120ms cubic-bezier(0.22, 1, 0.36, 1) 1 forwards; }
+}
+@keyframes check-pop {
+  from { opacity: 0; transform: scale(0.82); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes check-stroke {
+  to { stroke-dashoffset: 0; }
+}

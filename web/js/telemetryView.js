@@ -12,6 +12,13 @@ import {
   formatSignedDelta,
 } from './state.js';
 import { escapeHtml } from './strategyView.js';
+import {
+  setSkeletonLoading,
+  setButtonProgress,
+  bindHoldToConfirm,
+  odometerUpdate,
+  collapseAndUpdateList,
+} from './microInteractions.js';
 
 export function resolveTelemetryLapColors(telemetryLaps = []) {
   const colors = {};
@@ -125,6 +132,9 @@ export class TelemetryStudioController {
     this.telemetryAbort = new AbortController();
 
     this.setStatus('Loading 7-channel telemetry…', true);
+    setButtonProgress(this.els.compareFastestBtn, true, 'Loading telemetry…');
+    setButtonProgress(this.els.telemetryFastestCta, true, 'Loading…');
+    setSkeletonLoading([this.els.easyTelemetryDetails?.closest('.panel-card'), this.els.telemetryLapCards?.closest('.panel-card')], true);
     this.showError('');
 
     try {
@@ -144,6 +154,10 @@ export class TelemetryStudioController {
       if (err.name === 'AbortError') return;
       this.setStatus('Error', false);
       this.showError(`Telemetry load failed: ${err.message}`);
+    } finally {
+      setButtonProgress(this.els.compareFastestBtn, false);
+      setButtonProgress(this.els.telemetryFastestCta, false);
+      setSkeletonLoading([this.els.easyTelemetryDetails?.closest('.panel-card'), this.els.telemetryLapCards?.closest('.panel-card')], false);
     }
   }
 
@@ -170,50 +184,58 @@ export class TelemetryStudioController {
       store.state.playback.distancePct = 0;
       if (this.els.easyScrubber) this.els.easyScrubber.value = '0';
       if (this.els.playbackScrubber) this.els.playbackScrubber.value = '0';
-      if (this.els.easyDistanceLabel) this.els.easyDistanceLabel.textContent = '0:00.0 / —';
-      if (this.els.playbackDistanceLabel) this.els.playbackDistanceLabel.textContent = '0:00.0 / —';
-      this.els.telemetryLapCards.innerHTML =
-        '<div class="telemetry-empty-prompt"><span>No telemetry laps loaded yet. Click <strong>Compare Fastest Laps</strong> or click any lap cell in the matrix to inspect 7-channel telemetry &amp; 25-segment track dominance.</span></div>';
+      odometerUpdate(this.els.easyDistanceLabel, '0:00.0 / —', { animate: false });
+      odometerUpdate(this.els.playbackDistanceLabel, '0:00.0 / —', { animate: false });
+      collapseAndUpdateList(this.els.telemetryLapCards, () => {
+        this.els.telemetryLapCards.innerHTML =
+          '<div class="telemetry-empty-prompt"><span>No telemetry laps loaded yet. Click <strong>Compare Fastest Laps</strong> or click any lap cell in the matrix to inspect 7-channel telemetry &amp; 25-segment track dominance.</span></div>';
+      });
       if (this.els.easyLapPills) {
-        this.els.easyLapPills.innerHTML = '<div class="telemetry-empty-prompt"><span>No laps loaded yet. Click <strong>Compare Fastest Laps</strong> in the left panel.</span></div>';
+        collapseAndUpdateList(this.els.easyLapPills, () => {
+          this.els.easyLapPills.innerHTML = '<div class="telemetry-empty-prompt"><span>No laps loaded yet. Click <strong>Compare Fastest Laps</strong> in the left panel.</span></div>';
+        });
       }
       if (this.els.easyLapSummaryChip) this.els.easyLapSummaryChip.textContent = 'No laps loaded';
       if (this.els.advLapCountPill) this.els.advLapCountPill.textContent = '0 laps';
     } else {
       const refId = telemetry.reference_lap_id;
-      this.els.telemetryLapCards.innerHTML = laps
-        .map((lap) => {
-          const comp = getCompoundMeta(lap.compound);
-          const col = lapColors[lap.lap_id];
-          const deltaBadge = lap.lap_id === refId
-            ? '<span class="delta-ref-pill">REF</span>'
-            : `<span class="delta-gap-pill">${formatSignedDelta(lap.gap_to_ref_s, 3)}</span>`;
-          return (
-            `<div class="tel-lap-card" style="--lap-color:${col};">` +
-            `<div class="tel-lap-main"><div class="tel-lap-title">` +
-            `<span>${escapeHtml(lap.driver_code)} #${lap.driver_number}</span><span>• L${lap.lap_number}</span>` +
-            `<span class="compound-pill ${comp.cls}">${comp.short}</span></div>` +
-            `<div class="tel-lap-sub"><strong>${formatLapTime(lap.lap_duration_s)}</strong>${deltaBadge}</div></div>` +
-            `<input type="color" class="lap-color-picker" data-lap-id="${escapeHtml(lap.lap_id)}" value="${col}" title="Customize trace &amp; circuit color" />` +
-            `<button type="button" class="lap-remove-btn" data-remove-lap="${escapeHtml(lap.lap_id)}" title="Remove lap">×</button></div>`
-          );
-        })
-        .join('');
-      if (this.els.easyLapPills) {
-        this.els.easyLapPills.innerHTML = laps
+      collapseAndUpdateList(this.els.telemetryLapCards, () => {
+        this.els.telemetryLapCards.innerHTML = laps
           .map((lap) => {
             const comp = getCompoundMeta(lap.compound);
             const col = lapColors[lap.lap_id];
             const deltaBadge = lap.lap_id === refId
-              ? ''
-              : `<span class="delta-gap-pill">${formatSignedDelta(lap.gap_to_ref_s, 3)}</span>`;
+              ? '<span class="delta-ref-pill">REF</span>'
+              : `<span class="delta-gap-pill odo-value">${formatSignedDelta(lap.gap_to_ref_s, 3)}</span>`;
             return (
-              `<div class="tel-lap-card" style="--lap-color:${col};">` +
-              `<div class="tel-lap-main"><div class="tel-lap-title"><span>${escapeHtml(lap.driver_code)} • Lap ${lap.lap_number}</span><span class="compound-pill ${comp.cls}">${comp.short}</span></div>` +
-              `<div class="tel-lap-sub"><strong>${formatLapTime(lap.lap_duration_s)}</strong>${deltaBadge}</div></div></div>`
+              `<div class="tel-lap-card" data-lap-id="${escapeHtml(lap.lap_id)}" style="--lap-color:${col};">` +
+              `<div class="tel-lap-main"><div class="tel-lap-title">` +
+              `<span>${escapeHtml(lap.driver_code)} #${lap.driver_number}</span><span>• L${lap.lap_number}</span>` +
+              `<span class="compound-pill ${comp.cls}">${comp.short}</span></div>` +
+              `<div class="tel-lap-sub"><strong class="odo-value">${formatLapTime(lap.lap_duration_s)}</strong>${deltaBadge}</div></div>` +
+              `<input type="color" class="lap-color-picker" data-lap-id="${escapeHtml(lap.lap_id)}" value="${col}" title="Customize trace &amp; circuit color" />` +
+              `<button type="button" class="lap-remove-btn" data-remove-lap="${escapeHtml(lap.lap_id)}" title="Remove lap">×</button></div>`
             );
           })
           .join('');
+      });
+      if (this.els.easyLapPills) {
+        collapseAndUpdateList(this.els.easyLapPills, () => {
+          this.els.easyLapPills.innerHTML = laps
+            .map((lap) => {
+              const comp = getCompoundMeta(lap.compound);
+              const col = lapColors[lap.lap_id];
+              const deltaBadge = lap.lap_id === refId
+                ? ''
+                : `<span class="delta-gap-pill odo-value">${formatSignedDelta(lap.gap_to_ref_s, 3)}</span>`;
+              return (
+                `<div class="tel-lap-card" data-lap-id="${escapeHtml(lap.lap_id)}" style="--lap-color:${col};">` +
+                `<div class="tel-lap-main"><div class="tel-lap-title"><span>${escapeHtml(lap.driver_code)} • Lap ${lap.lap_number}</span><span class="compound-pill ${comp.cls}">${comp.short}</span></div>` +
+                `<div class="tel-lap-sub"><strong class="odo-value">${formatLapTime(lap.lap_duration_s)}</strong>${deltaBadge}</div></div></div>`
+              );
+            })
+            .join('');
+        });
       }
       if (this.els.easyLapSummaryChip) {
         this.els.easyLapSummaryChip.textContent = laps.map((l) => `${l.driver_code} L${l.lap_number}`).join(' vs ');
@@ -244,9 +266,9 @@ export class TelemetryStudioController {
       ? `${fmtElapsed((clamped / 100) * totalS)} / ${formatLapTime(totalS, 1)}`
       : `${clamped.toFixed(1)}%`;
     if (this.els.playbackScrubber) this.els.playbackScrubber.value = String(clamped);
-    if (this.els.playbackDistanceLabel) this.els.playbackDistanceLabel.textContent = timeLabel;
+    odometerUpdate(this.els.playbackDistanceLabel, timeLabel, { animate: !store.state.playback.playing });
     if (this.els.easyScrubber) this.els.easyScrubber.value = String(clamped);
-    if (this.els.easyDistanceLabel) this.els.easyDistanceLabel.textContent = timeLabel;
+    odometerUpdate(this.els.easyDistanceLabel, timeLabel, { animate: !store.state.playback.playing });
 
     this.trackMap.setDistancePct(clamped);
     this.easyTrackMap?.setDistancePct(clamped);
@@ -364,7 +386,11 @@ export class TelemetryStudioController {
   bindEvents() {
     this.els.compareFastestBtn?.addEventListener('click', () => this.compareFastestLaps());
     this.els.telemetryFastestCta?.addEventListener('click', () => this.compareFastestLaps());
-    this.els.telemetryClearBtn?.addEventListener('click', () => this.clearLaps());
+    bindHoldToConfirm(this.els.telemetryClearBtn, {
+      durationMs: 650,
+      onShortPress: () => this.showToast('Hold Clear Laps briefly to clear'),
+      onConfirm: () => this.clearLaps(),
+    });
 
     this.els.telemetryLapCards?.addEventListener('input', (e) => {
       const picker = e.target.closest('.lap-color-picker');
