@@ -502,9 +502,7 @@ export class SimViewController {
     for (const btn of this.speedBtns) {
       btn.addEventListener('click', () => {
         const s = Number(btn.dataset.simSpeed);
-        if (![1, 4, 16].includes(s)) return;
-        this.speed = s;
-        for (const b of this.speedBtns) b.classList.toggle('active', b === btn);
+        this.setSpeed(s);
       });
     }
 
@@ -531,6 +529,14 @@ export class SimViewController {
         }
       });
       this._resizeObserver.observe(this.canvasWrap);
+    }
+  }
+
+  setSpeed(s) {
+    if (![1, 4, 16].includes(s)) return;
+    this.speed = s;
+    for (const b of this.speedBtns) {
+      b.classList.toggle('active', Number(b.dataset.simSpeed) === s);
     }
   }
 
@@ -794,6 +800,14 @@ export class SimViewController {
       this.elapsedSec = 0;
       this.pause();
       this._camSnapNext = true;
+      this.setSpeed(1);
+      this.cameraMode = c1.lapTime <= c2.lapTime ? 'car1' : 'car2';
+      for (const b of this.camBtns) {
+        b.classList.toggle('active', b.dataset.simCam === this.cameraMode);
+      }
+      if (this._webglReady) {
+        this.scene.fog = this.cameraMode === 'overview' ? this._overviewFog : this._chaseFog;
+      }
     }
     this._simKey = simKey;
     if (this.subtitleEl) {
@@ -881,6 +895,7 @@ export class SimViewController {
   reset() {
     this.elapsedSec = 0;
     this.pause();
+    this.setSpeed(1);
     const [c1, c2] = this._getCars();
     this.setCameraMode(c1.lapTime <= c2.lapTime ? 'car1' : 'car2');
   }

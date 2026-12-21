@@ -71,6 +71,13 @@ html, body {
 .btn-ghost:hover { background: var(--bg-elevated); color: var(--text-primary); }
 .btn-link { background: none; border: none; padding: 0 3px; color: var(--accent-cyan); font-size: 11px; font-weight: 600; cursor: pointer; }
 .btn-link:hover { text-decoration: underline; }
+.btn:disabled, .btn:disabled:hover {
+  opacity: 0.45; cursor: not-allowed; pointer-events: none;
+}
+.btn-primary:disabled, .btn-primary:disabled:hover,
+.btn-accent:disabled, .btn-accent:disabled:hover {
+  background: var(--bg-elevated); color: var(--text-muted); border-color: var(--border-subtle); opacity: 0.65;
+}
 
 .app-shell { display: grid; grid-template-columns: 292px minmax(0, 1fr); gap: 16px; padding: 16px 20px 36px; align-items: start; }
 .mobile-controls-toggle { display: none; }

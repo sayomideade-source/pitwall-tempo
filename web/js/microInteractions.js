@@ -253,6 +253,13 @@ export function enhanceSelectWithOriginMenu(selectEl) {
     }
   });
 
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !menu.classList.contains('hidden')) {
+      e.preventDefault();
+      closeMenu({ restoreFocus: true });
+    }
+  });
+
   document.addEventListener('click', (e) => {
     if (!wrap.contains(e.target)) closeMenu();
   });
