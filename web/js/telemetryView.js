@@ -152,7 +152,26 @@ export class TelemetryStudioController {
     const laps = telemetry?.laps || [];
     const lapColors = resolveTelemetryLapColors(laps);
 
-    if (laps.length === 0) {
+    const hasLaps = laps.length > 0;
+    const controls = [
+      this.els.easyPlayBtn,
+      this.els.easyResetBtn,
+      this.els.easyScrubber,
+      this.els.playbackPlayBtn,
+      this.els.playbackResetBtn,
+      this.els.playbackScrubber,
+      ...(this.els.speedBtns || []),
+    ];
+    for (const ctrl of controls) {
+      if (ctrl) ctrl.disabled = !hasLaps;
+    }
+
+    if (!hasLaps) {
+      store.state.playback.distancePct = 0;
+      if (this.els.easyScrubber) this.els.easyScrubber.value = '0';
+      if (this.els.playbackScrubber) this.els.playbackScrubber.value = '0';
+      if (this.els.easyDistanceLabel) this.els.easyDistanceLabel.textContent = '0:00.0 / —';
+      if (this.els.playbackDistanceLabel) this.els.playbackDistanceLabel.textContent = '0:00.0 / —';
       this.els.telemetryLapCards.innerHTML =
         '<div class="telemetry-empty-prompt"><span>No telemetry laps loaded yet. Click <strong>Compare Fastest Laps</strong> or click any lap cell in the matrix to inspect 7-channel telemetry &amp; 25-segment track dominance.</span></div>';
       if (this.els.easyLapPills) {

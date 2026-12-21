@@ -38,7 +38,14 @@ const strategyCharts = new StrategyChartsManager({
   onLapPointClick: (dNum, lNum) => telCtrl?.toggleLap(`${dNum}:${lNum}`),
 });
 
-const syncMatrix = () => { if (store.state.analysis) renderStickyLapMatrix({ analysis: store.state.analysis, els, getDriversMap }); };
+const syncMatrix = () => {
+  if (store.state.analysis) {
+    renderStickyLapMatrix({ analysis: store.state.analysis, els, getDriversMap });
+  } else if (els.matrixSelectedCount) {
+    const n = store.state.telemetryLapIds.length;
+    els.matrixSelectedCount.textContent = `${n} lap${n === 1 ? '' : 's'} in Telemetry`;
+  }
+};
 const renderStrategy = () => renderStrategyWorkspace({
   els, strategyCharts, getDriversMap,
   renderStickyLapMatrix: (analysis) => renderStickyLapMatrix({ analysis, els, getDriversMap }),

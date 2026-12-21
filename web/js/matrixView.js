@@ -226,7 +226,8 @@ export function renderDriverGrid({ els }) {
     els.driverGrid.innerHTML = '<div class="muted-text" style="grid-column:1/-1;padding:6px;">No drivers available.</div>';
     return;
   }
-  els.driverGrid.innerHTML = roster.map((drv) => {
+  const ordered = roster.slice().sort((a, b) => Number(a.driver_number) - Number(b.driver_number));
+  els.driverGrid.innerHTML = ordered.map((drv) => {
     const num = Number(drv.driver_number);
     const on = sel.has(num);
     const sec = Boolean(drv.is_secondary_teammate);

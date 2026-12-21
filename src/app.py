@@ -491,6 +491,8 @@ def create_app(
         meetings: dict[int, dict[str, Any]] = {}
 
         for sess in sessions:
+            if sess.get("is_cancelled"):
+                continue
             if sess.get("meeting_key") is None or sess.get("session_key") is None:
                 continue
             m_key = int(sess["meeting_key"])

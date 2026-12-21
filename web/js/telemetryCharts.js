@@ -140,8 +140,8 @@ export class TelemetryChartsManager {
 
       if (laps.length > 0 && series[0]) {
         const sectorMarks = [
-          { xAxis: 33.3, label: { formatter: 'S2', position: 'insideEndTop', color: palette.muted, fontSize: 9.5 } },
-          { xAxis: 66.7, label: { formatter: 'S3', position: 'insideEndTop', color: palette.muted, fontSize: 9.5 } },
+          { xAxis: 33.3, label: { formatter: 'S2', position: 'insideEndTop', rotate: 0, offset: [0, 14], color: palette.subtext, fontSize: 11, fontWeight: 600 } },
+          { xAxis: 66.7, label: { formatter: 'S3', position: 'insideEndTop', rotate: 0, offset: [0, 14], color: palette.subtext, fontSize: 11, fontWeight: 600 } },
         ];
         const existingData = series[0].markLine?.data || [];
         series[0].markLine = {
@@ -152,7 +152,8 @@ export class TelemetryChartsManager {
         };
       }
 
-      const bottomPad = ch.isBottom ? 46 : 18;
+      const showXAxis = Boolean(ch.isBottom || ch.key === 'speed');
+      const bottomPad = ch.isBottom ? 46 : ch.key === 'speed' ? 28 : 18;
 
       const hasAnyDrs = ch.key === 'drs' && laps.some((l) => (l.drs || []).some((v) => Number(v) >= 1));
       const graphicItems = [];
@@ -187,7 +188,7 @@ export class TelemetryChartsManager {
       const option = {
           animation: false,
           graphic: graphicItems,
-          grid: { left: 66, right: 18, top: 10, bottom: bottomPad },
+          grid: { left: 66, right: 18, top: 20, bottom: bottomPad },
           tooltip: {
             trigger: 'axis',
             backgroundColor: palette.tooltipBg,
@@ -223,18 +224,19 @@ export class TelemetryChartsManager {
             type: 'value',
             min: 0,
             max: 100,
+            interval: showXAxis ? 25 : undefined,
             name: ch.isBottom ? 'Lap Distance (%)' : '',
             nameLocation: 'middle',
             nameGap: 20,
             axisLabel: {
-              show: Boolean(ch.isBottom),
+              show: showXAxis,
               color: palette.subtext,
               fontFamily: 'monospace',
               fontSize: 10.5,
               formatter: (v) => `${v}%`,
             },
             nameTextStyle: { color: palette.muted, fontSize: 10.5 },
-            axisTick: { show: Boolean(ch.isBottom) },
+            axisTick: { show: showXAxis },
             axisLine: { lineStyle: { color: palette.gridBorder } },
             splitLine: { lineStyle: { color: palette.splitLine } },
           },
@@ -278,7 +280,12 @@ export class TelemetryChartsManager {
       };
       inst.setOption(option, true);
       if (ch.key === 'speed' && this.easySpeedChart) {
-        this.easySpeedChart.setOption(option, true);
+        const easyOption = {
+          ...option,
+          grid: { ...option.grid, bottom: 38 },
+          xAxis: { ...option.xAxis, name: 'Lap Distance (%)', nameGap: 22, nameTextStyle: { color: palette.subtext, fontSize: 11 } },
+        };
+        this.easySpeedChart.setOption(easyOption, true);
       }
     }
   }

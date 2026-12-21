@@ -192,6 +192,33 @@ def test_catalog_groups_and_orders_events_and_sessions():
     assert bahrain["sessions"][1]["session_type"] == "Race"
 
 
+def test_catalog_excludes_cancelled_sessions():
+    class CancelledStub(StubOpenF1Client):
+        def get_sessions_for_year(self, year: int):
+            base = super().get_sessions_for_year(year)
+            base.append(
+                {
+                    "meeting_key": 1209,
+                    "country_name": "Italy",
+                    "location": "Imola",
+                    "circuit_short_name": "Imola",
+                    "session_key": 9086,
+                    "session_name": "Race",
+                    "session_type": "Race",
+                    "date_start": "2023-05-21T13:00:00Z",
+                    "is_cancelled": True,
+                }
+            )
+            return base
+
+    client = TestClient(create_app(CancelledStub()))
+    res = client.get("/api/catalog?year=2023")
+    assert res.status_code == 200
+    events = res.json()["events"]
+    assert all(ev["meeting_key"] != 1209 for ev in events)
+    assert len(events) == 2
+
+
 def test_drivers_normalizes_hex_and_flags_secondary_teammate():
     client = TestClient(create_app(StubOpenF1Client()))
     res = client.get("/api/sessions/7953/drivers")

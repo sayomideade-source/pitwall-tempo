@@ -472,11 +472,25 @@ function renderPitCrossoverTable(els, crossovers) {
     const payback = c.payback_laps != null && Number.isFinite(Number(c.payback_laps))
       ? `<strong style="color:var(--accent-emerald);">Est. ~${Math.max(1, Math.round(Number(c.payback_laps)))} laps</strong>`
       : `<span style="color:var(--text-muted);">No crossover</span>`;
-    const freshAdv = Number.isFinite(Number(c.fresh_advantage_s)) ? formatSignedDelta(c.fresh_advantage_s, 2) : '—';
-    const hasModel = c.payback_laps != null && Number.isFinite(Number(c.old_deg_s_per_lap)) && Number(c.old_deg_s_per_lap) > 0;
+    const slopeVal = Number(c.old_deg_s_per_lap);
+    const slopeTxt = c.old_deg_s_per_lap != null && Number.isFinite(slopeVal)
+      ? `${slopeVal > 0 ? '+' : ''}${slopeVal.toFixed(2)} s/l`
+      : '—';
+    const freshAdv = Number.isFinite(Number(c.fresh_advantage_s)) ? formatSignedDelta(c.fresh_advantage_s, 1) : '—';
+    const lossVal = Number(c.pit_loss_s ?? store.state.pitLoss);
+    const lossTxt = Number.isInteger(lossVal) ? `${lossVal}s` : `${lossVal.toFixed(1)}s`;
+    const hasModel = c.payback_laps != null && Number.isFinite(slopeVal) && slopeVal > 0;
     const conf = hasModel
-      ? { label: 'Rough', cls: 'conf-med', title: 'Rough constant-slope estimate; excludes traffic, SC/VSC & warm-up' }
-      : { label: 'No Slope', cls: 'conf-low', title: 'Insufficient or negative prior-stint slope' };
-    return `<tr><td><strong>${escapeHtml(c.driver_code)}</strong></td><td>S${c.from_stint} <span class="compound-pill ${fromC.cls}">${fromC.short}</span> → S${c.to_stint} <span class="compound-pill ${toC.cls}">${toC.short}</span></td><td>${c.pit_lap ? `L${c.pit_lap}` : '—'}</td><td>${formatSlope(c.old_deg_s_per_lap)} s/l</td><td>${freshAdv}</td><td>${Number(c.pit_loss_s ?? store.state.pitLoss).toFixed(1)}s</td><td>${payback}</td><td><span class="confidence-pill ${conf.cls}" title="${escapeHtml(conf.title)}">${conf.label}</span></td></tr>`;
+      ? {
+          label: 'Rough',
+          cls: 'conf-med',
+          assump: `Const. ${slopeVal.toFixed(2)}s/l wear, ${lossTxt} pit loss; no traffic/SC/warm-up`,
+        }
+      : {
+          label: 'No Slope',
+          cls: 'conf-low',
+          assump: 'Prior-stint wear ≤ 0; crossover undefined',
+        };
+    return `<tr><td><strong>${escapeHtml(c.driver_code)}</strong></td><td>S${c.from_stint} <span class="compound-pill ${fromC.cls}">${fromC.short}</span> → S${c.to_stint} <span class="compound-pill ${toC.cls}">${toC.short}</span></td><td>${c.pit_lap ? `L${c.pit_lap}` : '—'}</td><td>${slopeTxt}</td><td>${freshAdv}</td><td>${lossTxt}</td><td>${payback}</td><td><div class="payback-caveat-cell"><span class="confidence-pill ${conf.cls}">${conf.label}</span><span class="payback-assump">${escapeHtml(conf.assump)}</span></div></td></tr>`;
   }).join('');
 }

@@ -100,7 +100,7 @@ html, body {
 .line-sample { display: inline-block; width: 16px; height: 0; border-top: 2px solid var(--text-secondary); vertical-align: middle; }
 .line-sample.dashed { border-top-style: dashed; }
 
-.driver-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; max-height: 290px; overflow-y: auto; padding-right: 2px; }
+.driver-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; max-height: 420px; overflow-y: auto; padding-right: 2px; }
 .driver-tile { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 6px 8px 6px 11px; background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: 6px; color: var(--text-secondary); cursor: pointer; font-family: inherit; text-align: left; transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease; overflow: hidden; }
 .driver-tile::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--team-color, #64748b); }
 .driver-tile.is-secondary::before { background: repeating-linear-gradient(180deg, var(--team-color, #64748b) 0 4px, transparent 4px 7px); }
@@ -140,7 +140,7 @@ html, body {
 .error-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-radius: 8px; background: rgba(225,29,72,0.14); border: 1px solid rgba(225,29,72,0.45); color: #fda4af; font-weight: 600; }
 .lap-matrix-scroll { position: relative; width: 100%; overflow-x: auto; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-elevated); }
 .lap-matrix-table { border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; font-family: var(--font-mono); font-size: 11px; }
-.lap-matrix-table th, .lap-matrix-table td { border-right: 1px solid var(--border-subtle); border-bottom: 1px solid var(--border-subtle); padding: 6px 8px; vertical-align: middle; }
+.lap-matrix-table th, .lap-matrix-table td { border-right: 1px solid var(--border-subtle); border-bottom: 1px solid var(--border-subtle); padding: 7px 10px; vertical-align: middle; }
 .lap-matrix-table tr:last-child td { border-bottom: none; }
 .lap-matrix-table th.sticky-driver-col, .lap-matrix-table td.sticky-driver-col {
   position: sticky; left: 0; z-index: 4; min-width: 116px; max-width: 116px;

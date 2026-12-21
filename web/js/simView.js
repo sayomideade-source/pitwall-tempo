@@ -371,7 +371,7 @@ export class SimViewController {
     }));
 
     this.playing = false;
-    this.speed = 4;
+    this.speed = 1;
     this.elapsedSec = 0;
     this.cameraMode = 'car1';
     this.fps = 0;
@@ -789,9 +789,10 @@ export class SimViewController {
 
     const [c1, c2] = this._getCars();
     const simKey = `${c1.code}:${c1.lapTime}:${c1.lapId || ''}:${c2.code}:${c2.lapTime}:${c2.lapId || ''}`;
-    if (this._simKey && this._simKey !== simKey) {
+    if (this._simKey !== simKey) {
       this.elapsedSec = 0;
       this.pause();
+      this._camSnapNext = true;
     }
     this._simKey = simKey;
     if (this.subtitleEl) {
@@ -816,6 +817,7 @@ export class SimViewController {
     this._rebuildTrackIfNeeded();
     this._rebuildCarsIfNeeded(c1, c2);
     this._updateReadouts(c1, c2);
+    this.draw();
   }
 
   play() {
