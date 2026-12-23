@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import re
+import time
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Path as PathParam, Query, Request
@@ -466,8 +467,33 @@ def create_app(
         openapi_url=None if is_vercel else "/openapi.json",
     )
 
+    rate_limit_max = 120
+    rate_limit_window_s = 60.0
+    rate_buckets: dict[str, list[float]] = {}
+
     @application.middleware("http")
     async def add_security_headers(request: Request, call_next):
+        if request.url.path.startswith("/api/"):
+            fwd = request.headers.get("x-forwarded-for", "")
+            client_ip = (fwd.split(",")[0].strip() if fwd else "") or (
+                request.client.host if request.client else "unknown"
+            )
+            now = time.monotonic()
+            cutoff = now - rate_limit_window_s
+            hits = [t for t in rate_buckets.get(client_ip, []) if t > cutoff]
+            if len(hits) >= rate_limit_max:
+                rate_buckets[client_ip] = hits
+                retry_after = max(1, int(rate_limit_window_s - (now - hits[0])))
+                resp_429 = JSONResponse(
+                    status_code=429,
+                    content={"detail": "Rate limit exceeded. Please wait before retrying."},
+                    headers={"Retry-After": str(retry_after)},
+                )
+                resp_429.headers["X-Content-Type-Options"] = "nosniff"
+                return resp_429
+            hits.append(now)
+            rate_buckets[client_ip] = hits
+
         response = await call_next(request)
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; "
@@ -813,6 +839,30 @@ def create_app(
             content=sanitize_records({"session_key": int(session_key), **compared}),
             headers=api_cache_headers,
         )
+
+    @application.get("/favicon.ico", response_model=None)
+    def get_favicon():
+        fav_path = resolved_web_dir / "favicon.svg"
+        if fav_path.exists():
+            return FileResponse(str(fav_path), media_type="image/svg+xml")
+        return JSONResponse({"detail": "Favicon not found"}, status_code=404)
+
+    @application.get("/robots.txt", response_model=None)
+    def get_robots():
+        body = "User-agent: *\nAllow: /\nSitemap: https://pitwall-tempo.vercel.app/sitemap.xml\n"
+        return JSONResponse(content=None, status_code=200) if False else __import__("fastapi").Response(
+            content=body, media_type="text/plain"
+        )
+
+    @application.get("/sitemap.xml", response_model=None)
+    def get_sitemap():
+        xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+            '  <url><loc>https://pitwall-tempo.vercel.app/</loc></url>\n'
+            '</urlset>\n'
+        )
+        return __import__("fastapi").Response(content=xml, media_type="application/xml")
 
     @application.get("/", response_model=None)
     def serve_index():

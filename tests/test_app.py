@@ -488,3 +488,43 @@ def test_top_drivers_ranks_by_fastest_clean_lap():
     assert body["drivers"][1]["fastest_clean_lap_s"] == 96.1
 
 
+def test_seo_favicon_robots_sitemap_and_catalog_cache():
+    client = TestClient(create_app(StubOpenF1Client()))
+
+    fav = client.get("/favicon.ico")
+    assert fav.status_code == 200
+    assert "image/svg+xml" in fav.headers["content-type"]
+
+    robots = client.get("/robots.txt")
+    assert robots.status_code == 200
+    assert "text/plain" in robots.headers["content-type"]
+    assert "Sitemap: https://pitwall-tempo.vercel.app/sitemap.xml" in robots.text
+
+    sitemap = client.get("/sitemap.xml")
+    assert sitemap.status_code == 200
+    assert "application/xml" in sitemap.headers["content-type"]
+    assert "https://pitwall-tempo.vercel.app/" in sitemap.text
+
+    home = client.get("/")
+    assert home.status_code == 200
+    assert 'name="description"' in home.text
+    assert 'property="og:title"' in home.text
+    assert 'property="og:image"' in home.text
+    assert 'name="twitter:card"' in home.text
+
+    cat = client.get("/api/catalog?year=2023")
+    assert cat.status_code == 200
+    assert cat.headers.get("cache-control") == "public, s-maxage=3600, stale-while-revalidate=86400"
+
+
+def test_api_rate_limit_returns_429():
+    client = TestClient(create_app(StubOpenF1Client()))
+    for _ in range(120):
+        res = client.get("/api/catalog?year=2023")
+        assert res.status_code == 200
+    blocked = client.get("/api/catalog?year=2023")
+    assert blocked.status_code == 429
+    assert "Rate limit exceeded" in blocked.json()["detail"]
+    assert "retry-after" in blocked.headers
+
+
