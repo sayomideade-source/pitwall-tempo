@@ -95,13 +95,21 @@ class OpenF1Client:
                     query_parts.append(urllib.parse.quote(flt, safe=""))
         url = f"{base_url}?{'&'.join(query_parts)}" if query_parts else base_url
 
-        for attempt in range(4):
+        # Bounded retry budget so a single upstream call never hangs > 20s on serverless
+        max_attempts = 2
+        for attempt in range(max_attempts):
             elapsed = time.monotonic() - self._last_request_ts
             if elapsed < self.min_delay_s:
                 time.sleep(self.min_delay_s - elapsed)
 
             self._last_request_ts = time.monotonic()
-            resp = self.session.get(url, timeout=20)
+            try:
+                resp = self.session.get(url, timeout=8)
+            except requests.Timeout:
+                if attempt + 1 < max_attempts:
+                    time.sleep(0.8)
+                    continue
+                raise
 
             if resp.status_code == 200:
                 data = resp.json()
@@ -114,8 +122,10 @@ class OpenF1Client:
             if resp.status_code == 404:
                 return []
             if resp.status_code in (429, 500, 502, 503, 504):
-                time.sleep(1.5 * (attempt + 1))
-                continue
+                if attempt + 1 < max_attempts:
+                    time.sleep(0.8 * (attempt + 1))
+                    continue
+                resp.raise_for_status()
 
             resp.raise_for_status()
 

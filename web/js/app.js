@@ -612,6 +612,12 @@ async function bootstrap() {
   if (!store.state.telemetryLapIds.length && store.state.analysis?.laps?.length) {
     await telCtrl.compareFastestLaps({ scroll: false });
   }
+  const idlePrefetch = () => simCtrl?.prefetchActive();
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(idlePrefetch, { timeout: 2500 });
+  } else {
+    window.setTimeout(idlePrefetch, 1200);
+  }
 }
 
 bootstrap();

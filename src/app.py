@@ -658,11 +658,19 @@ def create_app(
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         return response
 
+    @application.exception_handler(requests.Timeout)
+    async def upstream_timeout_handler(request: Request, exc: requests.Timeout) -> JSONResponse:
+        return JSONResponse(status_code=504, content={"detail": "Upstream data source timed out — please retry"})
+
     @application.exception_handler(requests.RequestException)
     async def upstream_http_error_handler(request: Request, exc: requests.RequestException) -> JSONResponse:
         return JSONResponse(status_code=502, content={"detail": "Upstream data source unavailable"})
 
-    api_cache_headers = {"Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400"}
+    api_cache_headers = {
+        "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
+        "CDN-Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
+        "Vercel-CDN-Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
+    }
 
     @application.get("/api/catalog")
     def get_catalog(

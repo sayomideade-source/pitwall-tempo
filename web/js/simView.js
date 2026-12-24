@@ -1297,6 +1297,7 @@ export class SimViewController {
     const ctrl = new AbortController();
     this._fetchAbort = ctrl;
     this._loadingLap = true;
+    this._loadStartedAt = performance.now();
     this._fetchError = null;
     this._setControlsEnabled(true);
     this._updateFlagsBanner();
@@ -1459,7 +1460,9 @@ export class SimViewController {
     }
     const pills = [];
     if (this._loadingLap) {
-      pills.push(`<span class="sim-status-pill">Loading Lap ${this.selectedLap}…</span>`);
+      const waitSec = this._loadStartedAt ? Math.floor((performance.now() - this._loadStartedAt) / 1000) : 0;
+      const elapsedSuffix = waitSec >= 3 ? ` (${waitSec}s)` : '';
+      pills.push(`<span class="sim-status-pill">Loading Lap ${this.selectedLap}…${elapsedSuffix}</span>`);
     }
     if (this.continuous && this.replayMode === 'lap') {
       pills.push(`<span class="sim-status-pill">Continuous · Lap ${this.selectedLap}/${this.totalLaps}</span>`);
