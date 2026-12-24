@@ -25,10 +25,11 @@ from src.analysis import (
     estimate_pit_crossover,
     fit_degradation,
     get_neutralized_laps,
+    get_race_control_lap_flags,
     sanitize_records,
 )
 from src.openf1_client import OpenF1Client
-from src.telemetry import align_lap_telemetry, compare_telemetry_laps
+from src.telemetry import align_lap_replay_samples, align_lap_telemetry, compare_telemetry_laps
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_WEB_DIR = REPO_ROOT / "web"
@@ -126,47 +127,52 @@ def _build_driver_laps_from_raw(
     driver_meta: dict[str, Any],
 ) -> pd.DataFrame:
     """Merge pre-fetched laps and stints for one driver into a per-lap DataFrame."""
-    if not laps or not stints:
+    if not laps:
         return pd.DataFrame()
     df_laps = pd.DataFrame(laps).sort_values("lap_number").reset_index(drop=True)
-    valid_stints = [s for s in stints if s.get("stint_number") is not None]
+    valid_stints = [s for s in (stints or []) if s.get("stint_number") is not None]
     if not valid_stints:
-        return pd.DataFrame()
+        df = df_laps.copy()
+        df["stint_number"] = None
+        df["compound"] = "UNKNOWN"
+        df["tyre_age"] = None
+        df["is_pit_in_lap"] = False
+        df["is_stint_out_lap"] = False
+    else:
+        stints_sorted = sorted(valid_stints, key=lambda s: int(s["stint_number"]))
+        max_stint = max(int(s["stint_number"]) for s in stints_sorted)
+        max_lap_in_df = int(df_laps["lap_number"].max()) if not df_laps.empty else 0
 
-    stints_sorted = sorted(valid_stints, key=lambda s: int(s["stint_number"]))
-    max_stint = max(int(s["stint_number"]) for s in stints_sorted)
-    max_lap_in_df = int(df_laps["lap_number"].max()) if not df_laps.empty else 0
+        stint_rows = []
+        for s in stints_sorted:
+            if s.get("lap_start") is None:
+                continue
+            lap_start = int(s["lap_start"])
+            lap_end = int(s["lap_end"]) if s.get("lap_end") is not None else max_lap_in_df
+            if lap_end < lap_start:
+                continue
+            stint_num = int(s["stint_number"])
+            tyre_age_start = int(s.get("tyre_age_at_start") or 0)
+            for lap_num in range(lap_start, lap_end + 1):
+                stint_rows.append(
+                    {
+                        "lap_number": lap_num,
+                        "stint_number": stint_num,
+                        "compound": s.get("compound") or "UNKNOWN",
+                        "tyre_age": tyre_age_start + (lap_num - lap_start),
+                        "is_pit_in_lap": (lap_num == lap_end) and (stint_num < max_stint),
+                        "is_stint_out_lap": (lap_num == lap_start) and (stint_num > 1),
+                    }
+                )
 
-    stint_rows = []
-    for s in stints_sorted:
-        if s.get("lap_start") is None:
-            continue
-        lap_start = int(s["lap_start"])
-        lap_end = int(s["lap_end"]) if s.get("lap_end") is not None else max_lap_in_df
-        if lap_end < lap_start:
-            continue
-        stint_num = int(s["stint_number"])
-        tyre_age_start = int(s.get("tyre_age_at_start") or 0)
-        for lap_num in range(lap_start, lap_end + 1):
-            stint_rows.append(
-                {
-                    "lap_number": lap_num,
-                    "stint_number": stint_num,
-                    "compound": s.get("compound") or "UNKNOWN",
-                    "tyre_age": tyre_age_start + (lap_num - lap_start),
-                    "is_pit_in_lap": (lap_num == lap_end) and (stint_num < max_stint),
-                    "is_stint_out_lap": (lap_num == lap_start) and (stint_num > 1),
-                }
+        if stint_rows:
+            df_stints = pd.DataFrame(stint_rows).drop_duplicates(subset=["lap_number"], keep="last")
+        else:
+            df_stints = pd.DataFrame(
+                columns=["lap_number", "stint_number", "compound", "tyre_age", "is_pit_in_lap", "is_stint_out_lap"]
             )
 
-    if stint_rows:
-        df_stints = pd.DataFrame(stint_rows).drop_duplicates(subset=["lap_number"], keep="last")
-    else:
-        df_stints = pd.DataFrame(
-            columns=["lap_number", "stint_number", "compound", "tyre_age", "is_pit_in_lap", "is_stint_out_lap"]
-        )
-
-    df = df_laps.merge(df_stints, on="lap_number", how="left")
+        df = df_laps.merge(df_stints, on="lap_number", how="left")
     df["driver_number"] = driver_number
     df["driver_code"] = driver_meta.get("driver_code", str(driver_number))
     pit_out_raw = (
@@ -271,10 +277,10 @@ def _parse_driver_numbers(drivers_param: str) -> list[int]:
         if drv_num not in seen:
             seen.add(drv_num)
             result.append(drv_num)
-            if len(result) > 20:
+            if len(result) > 2:
                 raise HTTPException(
                     status_code=400,
-                    detail="Too many drivers requested (maximum 20).",
+                    detail="Maximum 2 drivers can be compared at once.",
                 )
 
     return result
@@ -449,6 +455,137 @@ def _resolve_compound_for_lap(stints: list[dict[str, Any]], lap_number: int) -> 
     return "UNKNOWN"
 
 
+def _resolve_stint_for_lap(stints: list[dict[str, Any]], lap_number: int) -> dict[str, Any]:
+    """Return compound, tyre_age, and stint-boundary pit flags for `lap_number`."""
+    valid_stints = [s for s in (stints or []) if s.get("stint_number") is not None]
+    if not valid_stints:
+        return {"compound": None, "tyre_age": None, "is_pit_in": False, "is_pit_out": False}
+    stints_sorted = sorted(valid_stints, key=lambda s: int(s["stint_number"]))
+    max_stint = max(int(s["stint_number"]) for s in stints_sorted)
+    for stint in stints_sorted:
+        lap_start = stint.get("lap_start")
+        lap_end = stint.get("lap_end")
+        if lap_start is None:
+            continue
+        start_i = int(lap_start)
+        end_i = int(lap_end) if lap_end is not None else None
+        if start_i <= lap_number and (end_i is None or lap_number <= end_i):
+            stint_num = int(stint["stint_number"])
+            tyre_age_start = int(stint.get("tyre_age_at_start") or 0)
+            raw_compound = stint.get("compound")
+            return {
+                "compound": str(raw_compound) if raw_compound else None,
+                "tyre_age": tyre_age_start + (lap_number - start_i),
+                "is_pit_in": (end_i is not None and lap_number == end_i and stint_num < max_stint),
+                "is_pit_out": (lap_number == start_i and stint_num > 1),
+            }
+    return {"compound": None, "tyre_age": None, "is_pit_in": False, "is_pit_out": False}
+
+
+def _slugify(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", (value or "").strip().lower()).strip("-")
+
+
+def _get_session_meta(client: OpenF1Client, session_key: int) -> dict[str, Any]:
+    """Fetch session metadata when supported by the OpenF1 client or stub."""
+    if hasattr(client, "get_session_by_key"):
+        meta = client.get_session_by_key(session_key)
+        if isinstance(meta, dict):
+            return meta
+    elif hasattr(client, "get"):
+        sessions = client.get("sessions", {"session_key": session_key}) or []
+        if sessions and isinstance(sessions[0], dict):
+            return sessions[0]
+    return {}
+
+
+def _is_race_session(session_type: str, session_name: str) -> bool:
+    """Return True for Race/Sprint sessions, False for Qualifying/Practice/Shootout."""
+    combined = f"{session_type} {session_name}".lower()
+    if any(tok in combined for tok in ("qualifying", "practice", "shootout")):
+        return False
+    return True
+
+
+def _compute_fastest_clean_summary(
+    df_all: pd.DataFrame,
+    selected_drivers_meta: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Compute per-driver fastest clean lap entries and head-to-head headline gap."""
+    entries: list[dict[str, Any]] = []
+    for meta in selected_drivers_meta:
+        drv_num = int(meta["driver_number"])
+        drv_code = str(meta["driver_code"])
+        drv_df = df_all[df_all["driver_number"] == drv_num] if not df_all.empty else pd.DataFrame()
+        clean_valid = (
+            drv_df[drv_df["is_clean"] & drv_df["lap_duration"].notna()]
+            if not drv_df.empty
+            else pd.DataFrame()
+        )
+        if not clean_valid.empty:
+            best = clean_valid.sort_values("lap_duration", ascending=True).iloc[0]
+            best_s = round(float(best["lap_duration"]), 3)
+            best_lap = int(best["lap_number"])
+            compound = str(best["compound"]) if pd.notna(best.get("compound")) and best.get("compound") != "UNKNOWN" else None
+            tyre_age = int(best["tyre_age"]) if pd.notna(best.get("tyre_age")) else None
+        else:
+            best_s = None
+            best_lap = None
+            compound = None
+            tyre_age = None
+
+        entries.append(
+            {
+                "driver_number": drv_num,
+                "driver_code": drv_code,
+                "lap_number": best_lap,
+                "lap_duration_s": best_s,
+                "compound": compound,
+                "tyre_age": tyre_age,
+            }
+        )
+
+    valid_entries = sorted(
+        [e for e in entries if e["lap_duration_s"] is not None],
+        key=lambda e: (e["lap_duration_s"], e["driver_number"]),
+    )
+    if len(valid_entries) >= 2:
+        leader, trailer = valid_entries[0], valid_entries[1]
+        headline = {
+            "leader_code": leader["driver_code"],
+            "leader_lap_s": leader["lap_duration_s"],
+            "trailer_code": trailer["driver_code"],
+            "trailer_lap_s": trailer["lap_duration_s"],
+            "gap_s": round(float(trailer["lap_duration_s"]) - float(leader["lap_duration_s"]), 3),
+        }
+    elif len(valid_entries) == 1:
+        leader = valid_entries[0]
+        headline = {
+            "leader_code": leader["driver_code"],
+            "leader_lap_s": leader["lap_duration_s"],
+            "trailer_code": None,
+            "trailer_lap_s": None,
+            "gap_s": None,
+        }
+    else:
+        headline = {
+            "leader_code": None,
+            "leader_lap_s": None,
+            "trailer_code": None,
+            "trailer_lap_s": None,
+            "gap_s": None,
+        }
+
+    entries.sort(
+        key=lambda e: (
+            0 if e["lap_duration_s"] is not None else 1,
+            e["lap_duration_s"] if e["lap_duration_s"] is not None else float("inf"),
+            e["driver_number"],
+        )
+    )
+    return entries, headline
+
+
 def create_app(
     client: OpenF1Client | None = None,
     web_dir: Path | str | None = None,
@@ -505,14 +642,18 @@ def create_app(
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         return response
 
-    @application.exception_handler(requests.HTTPError)
-    async def upstream_http_error_handler(request: Request, exc: requests.HTTPError) -> JSONResponse:
+    @application.exception_handler(requests.RequestException)
+    async def upstream_http_error_handler(request: Request, exc: requests.RequestException) -> JSONResponse:
         return JSONResponse(status_code=502, content={"detail": "Upstream data source unavailable"})
 
     api_cache_headers = {"Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400"}
 
     @application.get("/api/catalog")
-    def get_catalog(year: int = Query(2023, ge=2023, le=2030)) -> JSONResponse:
+    def get_catalog(
+        year: int = Query(2023, ge=2023, le=2030),
+        match_event: str | None = Query(None, description="Optional event_slug/country/circuit to preserve across seasons"),
+        match_session: str | None = Query(None, description="Optional session_slug/name/type to preserve across seasons"),
+    ) -> JSONResponse:
         sessions = api_client.get_sessions_for_year(year) or []
         meetings: dict[int, dict[str, Any]] = {}
 
@@ -523,18 +664,29 @@ def create_app(
                 continue
             m_key = int(sess["meeting_key"])
             if m_key not in meetings:
+                country_name = str(sess.get("country_name") or "")
+                location = str(sess.get("location") or "")
+                circuit_short = str(sess.get("circuit_short_name") or "")
+                meeting_name = str(sess.get("meeting_name") or country_name)
+                event_slug = _slugify(circuit_short or country_name or location)
                 meetings[m_key] = {
                     "meeting_key": m_key,
-                    "country_name": str(sess.get("country_name") or ""),
-                    "location": str(sess.get("location") or ""),
-                    "circuit_short_name": str(sess.get("circuit_short_name") or ""),
+                    "meeting_name": meeting_name,
+                    "country_name": country_name,
+                    "location": location,
+                    "circuit_short_name": circuit_short,
+                    "circuit_key": int(sess["circuit_key"]) if sess.get("circuit_key") is not None else None,
+                    "event_slug": event_slug,
                     "sessions": [],
                 }
+            sess_name = str(sess.get("session_name") or "")
+            sess_type = str(sess.get("session_type") or sess_name)
             meetings[m_key]["sessions"].append(
                 {
                     "session_key": int(sess["session_key"]),
-                    "session_name": str(sess.get("session_name") or ""),
-                    "session_type": str(sess.get("session_type") or sess.get("session_name") or ""),
+                    "session_name": sess_name,
+                    "session_type": sess_type,
+                    "session_slug": _slugify(sess_name or sess_type),
                     "date_start": str(sess.get("date_start") or ""),
                 }
             )
@@ -551,8 +703,70 @@ def create_app(
             )
         )
 
+        payload: dict[str, Any] = {
+            "year": int(year),
+            "has_events": bool(events),
+            "events": events,
+        }
+
+        if match_event is not None or match_session is not None:
+            target_ev_slug = _slugify(match_event or "")
+            target_sess_slug = _slugify(match_session or "")
+            matched_event = None
+            if target_ev_slug:
+                matched_event = next(
+                    (
+                        ev
+                        for ev in events
+                        if target_ev_slug
+                        in {
+                            ev["event_slug"],
+                            _slugify(ev["country_name"]),
+                            _slugify(ev["location"]),
+                            _slugify(ev["circuit_short_name"]),
+                            _slugify(ev["meeting_name"]),
+                        }
+                    ),
+                    None,
+                )
+            event_preserved = matched_event is not None
+            chosen_event = matched_event if matched_event is not None else (events[0] if events else None)
+
+            matched_sess = None
+            if chosen_event and target_sess_slug:
+                matched_sess = next(
+                    (
+                        s
+                        for s in chosen_event["sessions"]
+                        if target_sess_slug in {s["session_slug"], _slugify(s["session_name"]), _slugify(s["session_type"])}
+                    ),
+                    None,
+                )
+            session_preserved = event_preserved and (matched_sess is not None)
+            chosen_sess = (
+                matched_sess
+                if matched_sess is not None
+                else (chosen_event["sessions"][-1] if chosen_event and chosen_event["sessions"] else None)
+            )
+
+            fallback_reason: str | None = None
+            if not events:
+                fallback_reason = f"No events available for season {year}."
+            elif not event_preserved and match_event:
+                fallback_reason = f"Event '{match_event}' is not on the {year} calendar; defaulted to {chosen_event['country_name']}."
+            elif not session_preserved and match_session and chosen_event:
+                fallback_reason = f"Session '{match_session}' is not available for {chosen_event['country_name']} {year}; defaulted to {chosen_sess['session_name'] if chosen_sess else 'none'}."
+
+            payload["resolution"] = {
+                "matched_meeting_key": chosen_event["meeting_key"] if chosen_event else None,
+                "matched_session_key": chosen_sess["session_key"] if chosen_sess else None,
+                "event_preserved": event_preserved,
+                "session_preserved": session_preserved,
+                "fallback_reason": fallback_reason,
+            }
+
         return JSONResponse(
-            content=sanitize_records({"year": int(year), "events": events}),
+            content=sanitize_records(payload),
             headers=api_cache_headers,
         )
 
@@ -599,9 +813,15 @@ def create_app(
                 detail=f"Unknown driver number(s) for session {session_key}: {', '.join(map(str, unknown_drivers))}",
             )
 
-        race_control = api_client.get_race_control(session_key) or []
-        neutralized_set = get_neutralized_laps(race_control)
+        session_meta = _get_session_meta(api_client, session_key)
+        session_type = str(session_meta.get("session_type") or session_meta.get("session_name") or "Race")
+        session_name = str(session_meta.get("session_name") or session_type)
+        is_race = _is_race_session(session_type, session_name)
+
+        race_control = api_client.get_race_control(session_key) or [] if is_race else []
+        neutralized_set = get_neutralized_laps(race_control) if is_race else set()
         neutralized_list = sorted(int(lap) for lap in neutralized_set)
+        effective_fuel_effect = float(fuel_effect) if is_race else 0.0
 
         selected_drivers_meta: list[dict[str, Any]] = []
         frames: list[pd.DataFrame] = []
@@ -639,12 +859,23 @@ def create_app(
         if not frames:
             empty_payload = {
                 "session_key": int(session_key),
+                "session_type": session_type,
+                "session_name": session_name,
+                "is_race_session": is_race,
                 "total_laps": 0,
-                "fuel_effect": float(fuel_effect),
-                "pit_loss": float(pit_loss),
+                "fuel_effect": effective_fuel_effect,
+                "pit_loss": float(pit_loss) if is_race else 0.0,
                 "neutralized_laps": neutralized_list,
                 "cleaning_summary": {"total": 0, "clean": 0, "excluded": 0},
                 "drivers": selected_drivers_meta,
+                "fastest_clean_laps": [],
+                "headline": {
+                    "leader_code": None,
+                    "leader_lap_s": None,
+                    "trailer_code": None,
+                    "trailer_lap_s": None,
+                    "gap_s": None,
+                },
                 "laps": [],
                 "degradation": [],
                 "ideal_laps": [],
@@ -657,15 +888,19 @@ def create_app(
             if sec_col not in df_all.columns:
                 df_all[sec_col] = None
 
-        df_all = clean_laps(df_all, neutralized_laps=neutralized_set, iqr_k=iqr_k)
+        df_all = clean_laps(df_all, neutralized_laps=neutralized_set, iqr_k=iqr_k, is_race=is_race)
         valid_lap_nums = df_all["lap_number"].dropna()
         total_laps = int(valid_lap_nums.max()) if not valid_lap_nums.empty else 0
         df_all = apply_fuel_correction(
             df_all,
             total_laps=total_laps,
-            fuel_effect_s_per_lap=fuel_effect,
+            fuel_effect_s_per_lap=effective_fuel_effect,
         )
-        df_all = compute_race_trace(df_all)
+        if is_race:
+            df_all = compute_race_trace(df_all)
+        else:
+            df_all["cumulative_time_s"] = None
+            df_all["race_trace_delta_s"] = None
 
         reason_counts = {
             str(reason): int(count)
@@ -678,41 +913,49 @@ def create_app(
             **reason_counts,
         }
 
-        deg_raw = fit_degradation(df_all, y_col="lap_duration")
-        deg_fuel = fit_degradation(df_all, y_col="lap_duration_fuel_corrected")
-        if not deg_raw.empty and not deg_fuel.empty:
-            merged_deg = deg_raw[
-                [
-                    "driver_code",
-                    "stint_number",
-                    "compound",
-                    "n_clean_laps",
-                    "tyre_age_min",
-                    "tyre_age_max",
-                    "deg_s_per_lap",
-                    "intercept_s",
-                    "r_squared",
-                ]
-            ].merge(
-                deg_fuel[
+        if is_race:
+            deg_raw = fit_degradation(df_all, y_col="lap_duration")
+            deg_fuel = fit_degradation(df_all, y_col="lap_duration_fuel_corrected")
+            if not deg_raw.empty and not deg_fuel.empty:
+                merged_deg = deg_raw[
                     [
                         "driver_code",
                         "stint_number",
                         "compound",
+                        "n_clean_laps",
+                        "tyre_age_min",
+                        "tyre_age_max",
                         "deg_s_per_lap",
                         "intercept_s",
                         "r_squared",
                     ]
-                ],
-                on=["driver_code", "stint_number", "compound"],
-                suffixes=("_raw", "_fuel"),
-            )
-            degradation_records = sanitize_records(merged_deg.to_dict(orient="records"))
+                ].merge(
+                    deg_fuel[
+                        [
+                            "driver_code",
+                            "stint_number",
+                            "compound",
+                            "deg_s_per_lap",
+                            "intercept_s",
+                            "r_squared",
+                        ]
+                    ],
+                    on=["driver_code", "stint_number", "compound"],
+                    suffixes=("_raw", "_fuel"),
+                )
+                degradation_records = sanitize_records(merged_deg.to_dict(orient="records"))
+            else:
+                degradation_records = []
         else:
             degradation_records = []
 
         ideal_laps = compute_ideal_laps(df_all)
-        pit_crossovers = _compute_pit_crossovers(df_all, degradation_records, pit_loss_s=pit_loss)
+        pit_crossovers = (
+            _compute_pit_crossovers(df_all, degradation_records, pit_loss_s=pit_loss)
+            if is_race
+            else []
+        )
+        fastest_clean_laps, headline = _compute_fastest_clean_summary(df_all, selected_drivers_meta)
 
         available_cols = [col for col in LAP_OUTPUT_COLUMNS if col in df_all.columns]
         raw_lap_records = sanitize_records(df_all[available_cols].to_dict(orient="records"))
@@ -723,12 +966,17 @@ def create_app(
 
         payload = {
             "session_key": int(session_key),
+            "session_type": session_type,
+            "session_name": session_name,
+            "is_race_session": is_race,
             "total_laps": total_laps,
-            "fuel_effect": float(fuel_effect),
-            "pit_loss": float(pit_loss),
+            "fuel_effect": effective_fuel_effect,
+            "pit_loss": float(pit_loss) if is_race else 0.0,
             "neutralized_laps": neutralized_list,
             "cleaning_summary": cleaning_summary,
             "drivers": selected_drivers_meta,
+            "fastest_clean_laps": fastest_clean_laps,
+            "headline": headline,
             "laps": raw_lap_records,
             "degradation": degradation_records,
             "ideal_laps": ideal_laps,
@@ -742,6 +990,12 @@ def create_app(
         laps: str = Query(..., description="Comma-separated driver:lap pairs, e.g. 14:36,55:37"),
     ) -> JSONResponse:
         lap_pairs = _parse_lap_pairs(laps)
+        unique_drivers = {drv_num for drv_num, _ in lap_pairs}
+        if len(unique_drivers) > 2:
+            raise HTTPException(
+                status_code=400,
+                detail="Maximum 2 drivers can be compared at once.",
+            )
         roster = _build_session_drivers(api_client, session_key)
         roster_by_num = {int(d["driver_number"]): d for d in roster}
         unknown_drivers = sorted({drv_num for drv_num, _ in lap_pairs if drv_num not in roster_by_num})
@@ -839,6 +1093,129 @@ def create_app(
             content=sanitize_records({"session_key": int(session_key), **compared}),
             headers=api_cache_headers,
         )
+
+    @application.get("/api/sessions/{session_key}/lap-replay")
+    def get_session_lap_replay(
+        session_key: int = PathParam(..., ge=1),
+        drivers: str = Query(..., description="Comma-separated driver numbers (max 2), e.g. 14,55"),
+        lap: int = Query(..., ge=1, le=120, description="Lap number to replay"),
+    ) -> JSONResponse:
+        driver_numbers = _parse_driver_numbers(drivers)
+        roster = _build_session_drivers(api_client, session_key)
+        roster_by_num = {int(d["driver_number"]): d for d in roster}
+        unknown_drivers = [d for d in driver_numbers if d not in roster_by_num]
+        if unknown_drivers:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unknown driver number(s) for session {session_key}: {', '.join(map(str, unknown_drivers))}",
+            )
+
+        session_meta = _get_session_meta(api_client, session_key)
+        session_type = str(session_meta.get("session_type") or session_meta.get("session_name") or "Race")
+        race_control = api_client.get_race_control(session_key) or []
+        rc_flags = get_race_control_lap_flags(race_control, lap, driver_numbers)
+
+        total_laps = 0
+        any_pit = False
+        any_missing_telemetry = False
+        any_deleted = bool(rc_flags["deleted"])
+        driver_payloads: list[dict[str, Any]] = []
+
+        for drv_num in driver_numbers:
+            drv_meta = roster_by_num[drv_num]
+            drv_laps = api_client.get_laps(session_key, drv_num) or []
+            drv_stints = api_client.get_stints(session_key, drv_num) or []
+
+            for row in drv_laps:
+                if row.get("lap_number") is not None:
+                    total_laps = max(total_laps, int(row["lap_number"]))
+
+            lap_entry = next(
+                (
+                    row
+                    for row in drv_laps
+                    if row.get("lap_number") is not None and int(row["lap_number"]) == lap
+                ),
+                None,
+            )
+            stint_info = _resolve_stint_for_lap(drv_stints, lap)
+
+            if lap_entry is not None and (
+                bool(lap_entry.get("is_pit_out_lap"))
+                or bool(lap_entry.get("is_pit_in_lap"))
+                or stint_info["is_pit_in"]
+                or stint_info["is_pit_out"]
+            ):
+                any_pit = True
+
+            if lap_entry is not None and bool(lap_entry.get("is_deleted")):
+                any_deleted = True
+
+            lap_time: float | None = None
+            samples: list[dict[str, Any]] = []
+            drv_missing = True
+
+            if lap_entry is not None:
+                date_start_raw = lap_entry.get("date_start")
+                lap_duration_raw = lap_entry.get("lap_duration")
+                if lap_duration_raw is not None:
+                    try:
+                        parsed_dur = float(lap_duration_raw)
+                        if not math.isnan(parsed_dur) and not math.isinf(parsed_dur) and parsed_dur > 0.0:
+                            lap_time = round(parsed_dur, 3)
+                    except (TypeError, ValueError):
+                        lap_time = None
+
+                if date_start_raw and lap_time is not None:
+                    date_start_str = str(date_start_raw)
+                    try:
+                        dt_start = datetime.fromisoformat(date_start_str.replace("Z", "+00:00"))
+                        date_end_str = (dt_start + timedelta(seconds=lap_time + 1.5)).isoformat()
+                        car_data = api_client.get_car_data_window(
+                            session_key, drv_num, date_start_str, date_end_str
+                        )
+                        location_data = api_client.get_location_window(
+                            session_key, drv_num, date_start_str, date_end_str
+                        )
+                        samples, drv_missing = align_lap_replay_samples(
+                            car_data=car_data or [],
+                            location_data=location_data or [],
+                            lap_duration_s=lap_time,
+                            lap_start_iso=date_start_str,
+                        )
+                    except ValueError:
+                        samples = []
+                        drv_missing = True
+
+            if drv_missing or not samples:
+                any_missing_telemetry = True
+
+            driver_payloads.append(
+                {
+                    "code": drv_meta["driver_code"],
+                    "number": int(drv_num),
+                    "team_colour": drv_meta["team_colour"],
+                    "lap_time": lap_time,
+                    "compound": stint_info["compound"],
+                    "tyre_age": stint_info["tyre_age"],
+                    "samples": samples,
+                }
+            )
+
+        payload = {
+            "lap": int(lap),
+            "total_laps": int(total_laps),
+            "session_type": session_type,
+            "flags": {
+                "pit": any_pit,
+                "safety_car": bool(rc_flags["safety_car"]),
+                "vsc": bool(rc_flags["vsc"]),
+                "deleted": any_deleted,
+                "missing_telemetry": any_missing_telemetry,
+            },
+            "drivers": driver_payloads,
+        }
+        return JSONResponse(content=sanitize_records(payload), headers=api_cache_headers)
 
     @application.get("/favicon.ico", response_model=None)
     def get_favicon():

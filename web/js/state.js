@@ -119,6 +119,15 @@ export function formatExcludeShortBadge(reason) {
   return map[reason] || 'EXCL';
 }
 
+export function getSessionKind(sessionObj) {
+  const name = String(sessionObj?.session_name || '').toLowerCase();
+  const type = String(sessionObj?.session_type || '').toLowerCase();
+  const combined = `${type} ${name}`;
+  if (combined.includes('qualifying') || combined.includes('shootout')) return 'qualifying';
+  if (combined.includes('practice')) return 'practice';
+  return 'race';
+}
+
 export class Store {
   constructor() {
     this.state = {
@@ -129,6 +138,9 @@ export class Store {
       telemetry: null,
       loadingAnalysis: false,
       loadingTelemetry: false,
+      urlWarnings: [],
+      explicitSessionFromUrl: false,
+      explicitDriversFromUrl: false,
       playback: {
         playing: false,
         speed: 1,
@@ -159,6 +171,7 @@ export class Store {
     const params = new URLSearchParams(window.location.search);
     const savedTheme = window.localStorage?.getItem('pitwall_theme');
     const patch = {};
+    const warnings = [];
 
     if (savedTheme === 'light' || savedTheme === 'dark') {
       patch.theme = savedTheme;
@@ -168,6 +181,8 @@ export class Store {
       const y = Number.parseInt(params.get('year'), 10);
       if ([2023, 2024, 2025, 2026].includes(y)) {
         patch.year = y;
+      } else {
+        warnings.push(`Invalid season "${params.get('year')}" in URL — fell back to ${DEFAULT_STATE.year}.`);
       }
     }
 
@@ -175,6 +190,9 @@ export class Store {
       const s = Number.parseInt(params.get('session'), 10);
       if (Number.isFinite(s) && s > 0) {
         patch.sessionKey = s;
+        patch.explicitSessionFromUrl = true;
+      } else {
+        warnings.push(`Invalid session "${params.get('session')}" in URL — fell back to default session.`);
       }
     } else if (patch.year && patch.year !== DEFAULT_STATE.year) {
       // Let catalog pick default Race session for non-2023 year when session is unspecified
@@ -183,12 +201,21 @@ export class Store {
 
     if (params.has('drivers')) {
       const raw = params.get('drivers') || '';
-      const parsed = raw
-        .split(',')
-        .map((t) => Number.parseInt(t.trim(), 10))
-        .filter((n) => Number.isFinite(n) && n > 0);
-      if (parsed.length > 0) {
-        patch.selectedDrivers = Array.from(new Set(parsed));
+      const parsed = Array.from(
+        new Set(
+          raw
+            .split(',')
+            .map((t) => Number.parseInt(t.trim(), 10))
+            .filter((n) => Number.isFinite(n) && n > 0)
+        )
+      );
+      if (parsed.length === 0) {
+        warnings.push('Invalid driver selection in URL — fell back to default comparison.');
+      } else if (parsed.length > 2) {
+        warnings.push('URL requested more than 2 drivers — fell back to default 2-driver comparison.');
+      } else {
+        patch.selectedDrivers = parsed;
+        patch.explicitDriversFromUrl = true;
       }
     }
 
@@ -221,6 +248,8 @@ export class Store {
       const v = params.get('view');
       if (['easy', 'combined', 'strategy', 'telemetry', 'sim'].includes(v)) {
         patch.viewMode = v;
+      } else {
+        warnings.push(`Unknown view "${v}" in URL — fell back to Easy View.`);
       }
     }
 
@@ -231,10 +260,13 @@ export class Store {
         .map((t) => t.trim())
         .filter((t) => /^\d+:\d+$/.test(t));
       if (validTokens.length > 0) {
-        patch.telemetryLapIds = Array.from(new Set(validTokens));
+        patch.telemetryLapIds = Array.from(new Set(validTokens)).slice(0, 6);
+      } else if (rawLaps.trim().length > 0) {
+        warnings.push('Invalid lap tokens in URL — cleared telemetry lap selection.');
       }
     }
 
+    patch.urlWarnings = warnings;
     Object.assign(this.state, patch);
   }
 

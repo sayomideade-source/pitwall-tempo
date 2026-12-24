@@ -218,20 +218,31 @@ export async function copyShareLink(showToast) {
   }
 }
 
-export function renderDriverGrid({ els }) {
+export function renderDriverGrid({ els, loading = false }) {
   const roster = store.state.driversRoster || [];
   const sel = new Set(store.state.selectedDrivers.map(Number));
+  const hasDrivers = sel.size > 0;
   if (els.selectedDriversCount) els.selectedDriversCount.textContent = `${sel.size} selected`;
+  if (els.compareFastestBtn) els.compareFastestBtn.disabled = loading || !hasDrivers;
+  if (els.telemetryFastestCta) els.telemetryFastestCta.disabled = loading || !hasDrivers;
+  if (loading) {
+    els.driverGrid.innerHTML = '<div class="muted-text" style="grid-column:1/-1;padding:6px;">Loading drivers…</div>';
+    return;
+  }
   if (!roster.length) {
     els.driverGrid.innerHTML = '<div class="muted-text" style="grid-column:1/-1;padding:6px;">No drivers available.</div>';
     return;
   }
+  const maxed = sel.size >= 2;
   const ordered = roster.slice().sort((a, b) => Number(a.driver_number) - Number(b.driver_number));
   els.driverGrid.innerHTML = ordered.map((drv) => {
     const num = Number(drv.driver_number);
     const on = sel.has(num);
     const sec = Boolean(drv.is_secondary_teammate);
     const code = drv.driver_code || drv.name_acronym || String(num);
-    return `<button type="button" class="driver-tile ${on ? 'selected' : ''} ${sec ? 'is-secondary' : ''}" data-driver="${num}" style="--team-color:${normalizeHexColor(drv.team_colour, '#64748b')};" title="${escapeHtml(`${drv.full_name || code} (${drv.team_name || 'F1'})`)}" aria-pressed="${on}"><span class="driver-code">${escapeHtml(code)}</span><span style="display:inline-flex;align-items:center;gap:4px;">${sec ? '<span class="driver-dash-tag">--</span>' : ''}<span class="driver-num">#${num}</span></span></button>`;
+    const fullName = drv.full_name || code;
+    const teamName = drv.team_name || 'F1';
+    const ariaLabel = `${code} #${num}, ${fullName} (${teamName})${sec ? ', 2nd car' : ''}`;
+    return `<button type="button" class="driver-tile ${on ? 'selected' : ''} ${sec ? 'is-secondary' : ''} ${maxed && !on ? 'is-maxed' : ''}" data-driver="${num}" style="--team-color:${normalizeHexColor(drv.team_colour, '#64748b')};" title="${escapeHtml(`${fullName} (${teamName})`)}" aria-label="${escapeHtml(ariaLabel)}" aria-pressed="${on}"><span class="driver-code">${escapeHtml(code)}</span><span class="driver-num">#${num}</span></button>`;
   }).join('');
 }

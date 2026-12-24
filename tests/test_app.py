@@ -528,3 +528,199 @@ def test_api_rate_limit_returns_429():
     assert "retry-after" in blocked.headers
 
 
+def test_race_control_deleted_flag_is_driver_specific():
+    from src.analysis import get_race_control_lap_flags
+
+    rc = [
+        {"lap_number": 50, "driver_number": None, "message": "CAR 1 (VER) TIME 1:35.000 DELETED - TRACK LIMITS"},
+        {"lap_number": 41, "driver_number": 14, "message": "CAR 14 (ALO) TIME 2:06.713 DELETED"},
+    ]
+    flags_50 = get_race_control_lap_flags(rc, 50, driver_numbers=[14, 55])
+    assert flags_50["deleted"] is False
+    flags_41 = get_race_control_lap_flags(rc, 41, driver_numbers=[14, 55])
+    assert flags_41["deleted"] is True
+
+
+def test_more_than_two_drivers_rejected_with_400():
+    client = TestClient(create_app(StubOpenF1Client()))
+
+    r_ana = client.get("/api/sessions/7953/analysis?drivers=4,81,14")
+    assert r_ana.status_code == 400
+    assert "2 drivers" in r_ana.json()["detail"]
+
+    r_tel = client.get("/api/sessions/7953/telemetry?laps=4:2,81:2,14:2")
+    assert r_tel.status_code == 400
+    assert "2 drivers" in r_tel.json()["detail"]
+
+    r_rep = client.get("/api/sessions/7953/lap-replay?drivers=4,81,14&lap=2")
+    assert r_rep.status_code == 400
+    assert "2 drivers" in r_rep.json()["detail"]
+
+    # Multiple laps of <=2 distinct drivers remain allowed on /telemetry
+    r_tel_ok = client.get("/api/sessions/7953/telemetry?laps=4:2,4:3,81:2")
+    assert r_tel_ok.status_code == 200
+
+
+def test_qualifying_and_practice_analysis_suppress_race_semantics():
+    class QualiStub(StubOpenF1Client):
+        def get_session_by_key(self, session_key: int):
+            if session_key == 9901:
+                return {
+                    "session_key": 9901,
+                    "session_type": "Qualifying",
+                    "session_name": "Qualifying",
+                }
+            return {
+                "session_key": 9902,
+                "session_type": "Practice",
+                "session_name": "Practice 1",
+            }
+
+        def get_drivers(self, session_key: int):
+            return [
+                {"driver_number": 14, "name_acronym": "ALO", "full_name": "Fernando ALONSO", "team_name": "Aston Martin", "team_colour": "358C75"},
+                {"driver_number": 55, "name_acronym": "SAI", "full_name": "Carlos SAINZ", "team_name": "Williams", "team_colour": "64C4FF"},
+            ]
+
+        def get_stints(self, session_key: int, driver_number: int):
+            return [{"stint_number": 1, "lap_start": 1, "lap_end": 4, "compound": "SOFT", "tyre_age_at_start": 0}]
+
+        def get_laps(self, session_key: int, driver_number: int):
+            if driver_number == 14:
+                return [
+                    {"lap_number": 1, "lap_duration": 95.0, "is_pit_out_lap": True},
+                    {"lap_number": 2, "lap_duration": 83.210, "is_pit_out_lap": False},
+                    {"lap_number": 3, "lap_duration": 82.861, "is_pit_out_lap": False},
+                ]
+            return [
+                {"lap_number": 1, "lap_duration": 96.0, "is_pit_out_lap": True},
+                {"lap_number": 2, "lap_duration": 83.400, "is_pit_out_lap": False},
+                {"lap_number": 3, "lap_duration": 83.042, "is_pit_out_lap": False},
+            ]
+
+    client = TestClient(create_app(QualiStub()))
+    for sess_key, expected_type in [(9901, "Qualifying"), (9902, "Practice")]:
+        res = client.get(f"/api/sessions/{sess_key}/analysis?drivers=14,55&fuel_effect=0.06&pit_loss=23")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["session_type"] == expected_type
+        assert body["is_race_session"] is False
+        assert body["fuel_effect"] == 0.0
+        assert body["pit_loss"] == 0.0
+        assert body["neutralized_laps"] == []
+        assert body["degradation"] == []
+        assert body["pit_crossovers"] == []
+        assert all(lap["cumulative_time_s"] is None for lap in body["laps"])
+        assert all(lap["race_trace_delta_s"] is None for lap in body["laps"])
+        assert body["headline"] == {
+            "leader_code": "ALO",
+            "leader_lap_s": 82.861,
+            "trailer_code": "SAI",
+            "trailer_lap_s": 83.042,
+            "gap_s": 0.181,
+        }
+
+
+def test_catalog_season_preservation_and_invalid_params():
+    client = TestClient(create_app(StubOpenF1Client()))
+
+    # Preserved GP and session across seasons
+    res_match = client.get("/api/catalog?year=2024&match_event=sakhir&match_session=qualifying")
+    assert res_match.status_code == 200
+    body = res_match.json()
+    assert body["has_events"] is True
+    assert body["resolution"]["event_preserved"] is True
+    assert body["resolution"]["session_preserved"] is True
+    assert body["resolution"]["matched_session_key"] == 7949
+    assert body["resolution"]["fallback_reason"] is None
+
+    # Missing GP/session reports explicit fallback reason
+    res_miss = client.get("/api/catalog?year=2024&match_event=imola&match_session=sprint")
+    assert res_miss.status_code == 200
+    miss_res = res_miss.json()["resolution"]
+    assert miss_res["event_preserved"] is False
+    assert miss_res["session_preserved"] is False
+    assert "imola" in miss_res["fallback_reason"].lower()
+
+    # Invalid year / session / drivers return clean 400/422 JSON
+    assert client.get("/api/catalog?year=2020").status_code == 422
+    assert client.get("/api/catalog?year=abc").status_code == 422
+    assert client.get("/api/sessions/abc/drivers").status_code == 422
+    assert client.get("/api/sessions/7953/analysis?drivers=").status_code == 400
+    assert client.get("/api/sessions/7953/analysis?drivers=14,").status_code == 400
+    assert client.get("/api/sessions/7953/lap-replay?drivers=4,81&lap=0").status_code == 422
+    assert client.get("/api/sessions/7953/lap-replay?drivers=4,81&lap=121").status_code == 422
+
+
+def test_lap_replay_contract_flags_and_missing_telemetry():
+    class ReplayStub(StubOpenF1Client):
+        def get_session_by_key(self, session_key: int):
+            return {"session_key": session_key, "session_type": "Race", "session_name": "Race"}
+
+        def get_race_control(self, session_key: int):
+            return [
+                {"lap_number": 5, "category": "SafetyCar", "message": "VIRTUAL SAFETY CAR DEPLOYED"},
+                {"lap_number": 5, "category": "SafetyCar", "message": "VIRTUAL SAFETY CAR ENDING"},
+                {"lap_number": 8, "category": "SafetyCar", "message": "SAFETY CAR DEPLOYED"},
+                {"lap_number": 9, "category": "SafetyCar", "message": "SAFETY CAR IN THIS LAP"},
+                {"lap_number": 10, "category": "Other", "driver_number": 4, "message": "CAR 4 (NOR) TIME 1:35.000 DELETED - TRACK LIMITS"},
+            ]
+
+    client = TestClient(create_app(ReplayStub()))
+
+    # Normal flying lap (lap 2): both drivers have aligned samples and no flags
+    r_ok = client.get("/api/sessions/7953/lap-replay?drivers=4,81&lap=2")
+    assert r_ok.status_code == 200
+    body = r_ok.json()
+    assert body["lap"] == 2
+    assert body["total_laps"] == 11
+    assert body["session_type"] == "Race"
+    assert body["flags"] == {
+        "pit": False,
+        "safety_car": False,
+        "vsc": False,
+        "deleted": False,
+        "missing_telemetry": False,
+    }
+    assert len(body["drivers"]) == 2
+    nor, pia = body["drivers"]
+    assert nor["code"] == "NOR" and nor["number"] == 4
+    assert nor["compound"] == "SOFT" and nor["tyre_age"] == 1
+    assert nor["lap_time"] == 96.42
+    assert nor["samples"][0]["t"] == 0.0
+    assert abs(nor["samples"][-1]["t"] - 96.42) < 1e-3
+    assert {"t", "x", "y", "speed", "throttle", "brake", "gear", "drs"}.issubset(nor["samples"][0].keys())
+    assert pia["code"] == "PIA" and pia["number"] == 81
+
+    # VSC lap (lap 5)
+    r_vsc = client.get("/api/sessions/7953/lap-replay?drivers=4,81&lap=5")
+    assert r_vsc.status_code == 200
+    assert r_vsc.json()["flags"]["vsc"] is True
+    assert r_vsc.json()["flags"]["safety_car"] is False
+
+    # Pit-in lap (lap 6)
+    r_pit = client.get("/api/sessions/7953/lap-replay?drivers=4,81&lap=6")
+    assert r_pit.status_code == 200
+    assert r_pit.json()["flags"]["pit"] is True
+
+    # Safety car lap (lap 8)
+    r_sc = client.get("/api/sessions/7953/lap-replay?drivers=4,81&lap=8")
+    assert r_sc.status_code == 200
+    assert r_sc.json()["flags"]["safety_car"] is True
+
+    # Deleted lap (lap 10)
+    r_del = client.get("/api/sessions/7953/lap-replay?drivers=4,81&lap=10")
+    assert r_del.status_code == 200
+    assert r_del.json()["flags"]["deleted"] is True
+
+    # Missing telemetry / missing lap_duration (lap 11 for driver 81)
+    r_miss = client.get("/api/sessions/7953/lap-replay?drivers=4,81&lap=11")
+    assert r_miss.status_code == 200
+    miss_body = r_miss.json()
+    assert miss_body["flags"]["missing_telemetry"] is True
+    pia_l11 = next(d for d in miss_body["drivers"] if d["number"] == 81)
+    assert pia_l11["lap_time"] is None
+    assert pia_l11["samples"] == []
+
+
+

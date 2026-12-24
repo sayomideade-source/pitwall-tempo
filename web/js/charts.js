@@ -96,9 +96,27 @@ export class StrategyChartsManager {
   renderAll(ctx) {
     this.init();
     if (!ctx.analysis) {
-      this.paceChart?.clear();
-      this.traceChart?.clear();
-      this.degChart?.clear();
+      const pal = getThemePalette(ctx.theme);
+      const renderEmpty = (chart, msg) => {
+        if (!chart) return;
+        chart.setOption({
+          animation: false,
+          graphic: [{
+            type: 'text',
+            left: 'center',
+            top: 'middle',
+            silent: true,
+            style: {
+              text: msg,
+              fill: pal.muted,
+              font: '500 12px Inter, -apple-system, BlinkMacSystemFont, sans-serif',
+            },
+          }],
+        }, true);
+      };
+      renderEmpty(this.paceChart, 'Select drivers from the left panel to plot lap times.');
+      renderEmpty(this.traceChart, 'Select drivers from the left panel to plot cumulative delta.');
+      renderEmpty(this.degChart, 'Select drivers from the left panel to model stint pace trends.');
       return;
     }
     this.renderRacePace(ctx);

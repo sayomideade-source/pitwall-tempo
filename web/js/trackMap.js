@@ -2,7 +2,7 @@
  * PitWall Tempo — High-DPI 25-Segment Track Dominance Canvas & Live Car Marker Renderer
  */
 
-import { normalizeHexColor } from './state.js';
+import { normalizeHexColor, store } from './state.js';
 import { escapeHtml } from './strategyView.js';
 
 function interpolateAtPct(arr, pct) {
@@ -227,10 +227,12 @@ export class TrackDominanceMap {
     const segments = this.telemetry?.track_map?.segments || [];
 
     if (laps.length === 0) {
-      this.legendEl.innerHTML =
-        '<div class="muted-text" style="font-size:11px;">Select laps to compute 25-minisector dominance.</div>';
+      const hasDrivers = store.state.selectedDrivers.length > 0;
+      this.legendEl.innerHTML = hasDrivers
+        ? '<div class="muted-text" style="font-size:11px;">Select laps to compute 25-minisector dominance.</div>'
+        : '<div class="muted-text" style="font-size:11px;">Select drivers in the left panel to compute 25-minisector dominance.</div>';
       if (this.statusBadgeEl) {
-        this.statusBadgeEl.textContent = 'Awaiting Laps';
+        this.statusBadgeEl.textContent = hasDrivers ? 'Awaiting Laps' : 'Awaiting Drivers';
       }
       return;
     }
@@ -331,7 +333,10 @@ export class TrackDominanceMap {
     const segments = trackMap?.segments || [];
 
     if (laps.length === 0) {
-      this._drawPlaceholder(ctx, width, height, mutedText, 'Click "Compare Fastest Laps" to render circuit dominance');
+      const msg = store.state.selectedDrivers.length > 0
+        ? 'Click "Compare Fastest Laps" to render circuit dominance'
+        : 'Select drivers in the left panel to render circuit dominance';
+      this._drawPlaceholder(ctx, width, height, mutedText, msg);
       return;
     }
 
@@ -384,13 +389,13 @@ export class TrackDominanceMap {
       offsetY + (maxY - Number(y)) * scale,
     ];
 
-    // 0. Subtle centered watermark
+    // 0. Subtle corner watermark (clear of track & labels)
     ctx.save();
-    ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.06)' : 'rgba(241, 245, 249, 0.07)';
-    ctx.font = '800 22px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('PITWALL TEMPO', width / 2, height / 2);
+    ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.14)' : 'rgba(241, 245, 249, 0.16)';
+    ctx.font = '700 10px sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('PITWALL TEMPO', width - 12, height - 10);
     ctx.restore();
 
     // 1. Crisp outer circuit border (white in dark mode, slate in light mode)

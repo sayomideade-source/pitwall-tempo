@@ -186,13 +186,17 @@ export class TelemetryStudioController {
       if (this.els.playbackScrubber) this.els.playbackScrubber.value = '0';
       odometerUpdate(this.els.easyDistanceLabel, '0:00.0 / —', { animate: false });
       odometerUpdate(this.els.playbackDistanceLabel, '0:00.0 / —', { animate: false });
+      const hasDrivers = store.state.selectedDrivers.length > 0;
       collapseAndUpdateList(this.els.telemetryLapCards, () => {
-        this.els.telemetryLapCards.innerHTML =
-          '<div class="telemetry-empty-prompt"><span>No telemetry laps loaded yet. Click <strong>Compare Fastest Laps</strong> or click any lap cell in the matrix to inspect 7-channel telemetry &amp; 25-segment track dominance.</span></div>';
+        this.els.telemetryLapCards.innerHTML = hasDrivers
+          ? '<div class="telemetry-empty-prompt"><span>No telemetry laps loaded yet. Click <strong>Compare Fastest Laps</strong> or click any lap cell in the matrix to inspect 7-channel telemetry &amp; 25-segment track dominance.</span></div>'
+          : '<div class="telemetry-empty-prompt"><span>Select at least one driver in the left panel to inspect 7-channel telemetry &amp; 25-segment track dominance.</span></div>';
       });
       if (this.els.easyLapPills) {
         collapseAndUpdateList(this.els.easyLapPills, () => {
-          this.els.easyLapPills.innerHTML = '<div class="telemetry-empty-prompt"><span>No laps loaded yet. Click <strong>Compare Fastest Laps</strong> in the left panel.</span></div>';
+          this.els.easyLapPills.innerHTML = hasDrivers
+            ? '<div class="telemetry-empty-prompt"><span>No laps loaded yet. Click <strong>Compare Fastest Laps</strong> in the left panel.</span></div>'
+            : '<div class="telemetry-empty-prompt"><span>Select at least one driver in the left panel to compare fastest laps.</span></div>';
         });
       }
       if (this.els.easyLapSummaryChip) this.els.easyLapSummaryChip.textContent = 'No laps loaded';

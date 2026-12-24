@@ -66,6 +66,94 @@ def get_neutralized_laps(race_control: list[dict]) -> set[int]:
     return neutralized
 
 
+def get_race_control_lap_flags(
+    race_control: list[dict[str, Any]],
+    lap_number: int,
+    driver_numbers: Iterable[int] | None = None,
+) -> dict[str, bool]:
+    """Return Safety Car, VSC, and deleted-lap flags for a specific lap number."""
+    sc_laps: set[int] = set()
+    vsc_laps: set[int] = set()
+    active_sc = False
+    sc_start: int | None = None
+    active_vsc = False
+    vsc_start: int | None = None
+
+    events = sorted(
+        [e for e in race_control if e.get("lap_number") is not None],
+        key=lambda e: (int(e.get("lap_number", 0)), str(e.get("date") or "")),
+    )
+
+    for ev in events:
+        cat = str(ev.get("category") or "").upper()
+        msg = str(ev.get("message") or "").upper()
+        lap = int(ev["lap_number"])
+
+        if "VIRTUAL SAFETY CAR" in msg or "VSC" in msg:
+            if "DEPLOYED" in msg:
+                active_vsc = True
+                vsc_start = lap
+                vsc_laps.add(lap)
+            elif "ENDING" in msg or "IN THIS LAP" in msg:
+                if active_vsc and vsc_start is not None:
+                    vsc_laps.update(range(vsc_start, lap + 1))
+                else:
+                    vsc_laps.add(lap)
+                active_vsc = False
+                vsc_start = None
+            else:
+                vsc_laps.add(lap)
+        elif cat == "SAFETYCAR" or "SAFETY CAR" in msg:
+            if "DEPLOYED" in msg:
+                active_sc = True
+                sc_start = lap
+                sc_laps.add(lap)
+            elif "ENDING" in msg or "IN THIS LAP" in msg:
+                if active_sc and sc_start is not None:
+                    sc_laps.update(range(sc_start, lap + 1))
+                else:
+                    sc_laps.add(lap)
+                active_sc = False
+                sc_start = None
+            else:
+                sc_laps.add(lap)
+
+    if events and active_sc and sc_start is not None:
+        sc_laps.update(range(sc_start, int(events[-1]["lap_number"]) + 1))
+    if events and active_vsc and vsc_start is not None:
+        vsc_laps.update(range(vsc_start, int(events[-1]["lap_number"]) + 1))
+
+    drv_set = {int(d) for d in driver_numbers} if driver_numbers is not None else None
+    deleted = False
+    for ev in race_control:
+        msg = str(ev.get("message") or "").upper()
+        if "DELETED" not in msg:
+            continue
+        ev_lap = ev.get("lap_number")
+        lap_match = (ev_lap is not None and int(ev_lap) == lap_number) or (
+            f"LAP {lap_number}" in msg
+        )
+        if not lap_match:
+            continue
+        ev_drv = ev.get("driver_number")
+        if drv_set is not None:
+            if ev_drv is not None and int(ev_drv) in drv_set:
+                deleted = True
+                break
+            if ev_drv is None and any(f"CAR {d} " in msg for d in drv_set):
+                deleted = True
+                break
+        else:
+            deleted = True
+            break
+
+    return {
+        "safety_car": lap_number in sc_laps,
+        "vsc": lap_number in vsc_laps,
+        "deleted": deleted,
+    }
+
+
 def build_driver_laps(
     client: OpenF1Client,
     session_key: int,
@@ -76,57 +164,62 @@ def build_driver_laps(
     laps = client.get_laps(session_key, driver_number)
     stints = client.get_stints(session_key, driver_number)
 
-    if not laps or not stints:
+    if not laps:
         return pd.DataFrame()
 
     df_laps = pd.DataFrame(laps).sort_values("lap_number").reset_index(drop=True)
-    valid_stints = [s for s in stints if s.get("stint_number") is not None]
+    valid_stints = [s for s in (stints or []) if s.get("stint_number") is not None]
     if not valid_stints:
-        return pd.DataFrame()
+        df = df_laps.copy()
+        df["stint_number"] = np.nan
+        df["compound"] = "UNKNOWN"
+        df["tyre_age"] = np.nan
+        df["is_pit_in_lap"] = False
+        df["is_stint_out_lap"] = False
+    else:
+        stints_sorted = sorted(valid_stints, key=lambda s: int(s["stint_number"]))
+        max_stint = max(int(s["stint_number"]) for s in stints_sorted)
+        max_lap_in_df = int(df_laps["lap_number"].max()) if not df_laps.empty else 0
 
-    stints_sorted = sorted(valid_stints, key=lambda s: int(s["stint_number"]))
-    max_stint = max(int(s["stint_number"]) for s in stints_sorted)
-    max_lap_in_df = int(df_laps["lap_number"].max()) if not df_laps.empty else 0
+        stint_rows = []
+        for s in stints_sorted:
+            if s.get("lap_start") is None:
+                continue
+            lap_start = int(s["lap_start"])
+            lap_end = int(s["lap_end"]) if s.get("lap_end") is not None else max_lap_in_df
+            if lap_end < lap_start:
+                continue
+            stint_num = int(s["stint_number"])
+            tyre_age_start = int(s.get("tyre_age_at_start") or 0)
+            for lap_num in range(lap_start, lap_end + 1):
+                stint_rows.append(
+                    {
+                        "lap_number": lap_num,
+                        "stint_number": stint_num,
+                        "compound": s.get("compound") or "UNKNOWN",
+                        "tyre_age": tyre_age_start + (lap_num - lap_start),
+                        "is_pit_in_lap": (lap_num == lap_end) and (stint_num < max_stint),
+                        "is_stint_out_lap": (lap_num == lap_start) and (stint_num > 1),
+                    }
+                )
 
-    stint_rows = []
-    for s in stints_sorted:
-        if s.get("lap_start") is None:
-            continue
-        lap_start = int(s["lap_start"])
-        lap_end = int(s["lap_end"]) if s.get("lap_end") is not None else max_lap_in_df
-        if lap_end < lap_start:
-            continue
-        stint_num = int(s["stint_number"])
-        tyre_age_start = int(s.get("tyre_age_at_start") or 0)
-        for lap_num in range(lap_start, lap_end + 1):
-            stint_rows.append(
-                {
-                    "lap_number": lap_num,
-                    "stint_number": stint_num,
-                    "compound": s.get("compound") or "UNKNOWN",
-                    "tyre_age": tyre_age_start + (lap_num - lap_start),
-                    "is_pit_in_lap": (lap_num == lap_end) and (stint_num < max_stint),
-                    "is_stint_out_lap": (lap_num == lap_start) and (stint_num > 1),
-                }
+        if stint_rows:
+            df_stints = pd.DataFrame(stint_rows).drop_duplicates(
+                subset=["lap_number"], keep="last"
+            )
+        else:
+            df_stints = pd.DataFrame(
+                columns=[
+                    "lap_number",
+                    "stint_number",
+                    "compound",
+                    "tyre_age",
+                    "is_pit_in_lap",
+                    "is_stint_out_lap",
+                ]
             )
 
-    if stint_rows:
-        df_stints = pd.DataFrame(stint_rows).drop_duplicates(
-            subset=["lap_number"], keep="last"
-        )
-    else:
-        df_stints = pd.DataFrame(
-            columns=[
-                "lap_number",
-                "stint_number",
-                "compound",
-                "tyre_age",
-                "is_pit_in_lap",
-                "is_stint_out_lap",
-            ]
-        )
-
-    df = df_laps.merge(df_stints, on="lap_number", how="left")
+        df = df_laps.merge(df_stints, on="lap_number", how="left")
     df["driver_number"] = driver_number
     if driver_meta:
         df["driver_code"] = driver_meta.get("name_acronym", str(driver_number))
@@ -156,6 +249,7 @@ def clean_laps(
     df: pd.DataFrame,
     neutralized_laps: Iterable[int],
     iqr_k: float = 1.5,
+    is_race: bool = True,
 ) -> pd.DataFrame:
     """Tag every lap with keep/exclude status and explicit exclusion reasons."""
     df = df.copy()
@@ -164,13 +258,13 @@ def clean_laps(
         df["is_clean"] = pd.Series(dtype=bool)
         return df
 
-    neutral_set = set(neutralized_laps)
+    neutral_set = set(neutralized_laps) if is_race else set()
 
     reasons = []
     for _, row in df.iterrows():
         if pd.isna(row["lap_duration"]):
             reasons.append("missing_time")
-        elif int(row["lap_number"]) == 1:
+        elif is_race and int(row["lap_number"]) == 1:
             reasons.append("lap_1")
         elif bool(row["is_pit_in_lap"]):
             reasons.append("pit_in_lap")

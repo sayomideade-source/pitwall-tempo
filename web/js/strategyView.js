@@ -5,6 +5,7 @@
 import {
   store,
   getCompoundMeta,
+  getSessionKind,
   formatLapTime,
   formatSignedDelta,
   formatExcludeReason,
@@ -20,6 +21,9 @@ export function queryAppElements() {
     errorBanner: byId('error-banner'),
     errorBannerText: byId('error-banner-text'),
     retryLoadBtn: byId('retry-load-btn'),
+    noticeBanner: byId('notice-banner'),
+    noticeBannerText: byId('notice-banner-text'),
+    noticeDismissBtn: byId('notice-dismiss-btn'),
     mobileControlsToggle: byId('mobile-controls-toggle'),
     controlRail: byId('control-rail'),
     viewTabs: Array.from(document.querySelectorAll('.view-tab')),
@@ -51,26 +55,34 @@ export function queryAppElements() {
     cleaningBadgeText: byId('cleaning-badge-text'),
     cleaningBreakdown: byId('cleaning-breakdown'),
 
+    readoutEyebrow: byId('readout-eyebrow'),
     readoutConfidencePill: byId('readout-confidence-pill'),
     readoutGuideToggle: byId('readout-guide-toggle'),
     readoutGuide: byId('readout-guide'),
     readoutHeadline: byId('readout-headline'),
     readoutDetail: byId('readout-detail'),
+    readoutLimitsBox: byId('readout-limits-box'),
 
     strategyWorkspace: byId('strategy-workspace'),
     telemetryWorkspace: byId('telemetry-workspace'),
     easyWorkspace: byId('easy-workspace'),
     strategyCleaningCard: byId('strategy-cleaning-card'),
 
+    easyEyebrow: byId('easy-eyebrow'),
     easySamplePill: byId('easy-sample-pill'),
     easyHeadline: byId('easy-headline'),
     easyCaveat: byId('easy-caveat'),
+    easyMetricPaceLabel: byId('easy-metric-pace-label'),
     easyMetricPace: byId('easy-metric-pace'),
     easyMetricPaceSub: byId('easy-metric-pace-sub'),
+    easyMetricLapsLabel: byId('easy-metric-laps-label'),
     easyMetricLaps: byId('easy-metric-laps'),
     easyMetricLapsSub: byId('easy-metric-laps-sub'),
+    easyMetricBasisLabel: byId('easy-metric-basis-label'),
     easyMetricBasis: byId('easy-metric-basis'),
     easyMetricBasisSub: byId('easy-metric-basis-sub'),
+    easyTelemetryTitle: byId('easy-telemetry-title'),
+    easyTelemetrySubtitle: byId('easy-telemetry-subtitle'),
     easyToAdvancedBtn: byId('easy-to-advanced-btn'),
     easyTelemetryToAdvancedBtn: byId('easy-telemetry-to-advanced-btn'),
     easyTelemetryDetails: byId('easy-telemetry-details'),
@@ -91,8 +103,11 @@ export function queryAppElements() {
     kpiBestIdeal: byId('kpi-best-ideal'),
     kpiLowestDeg: byId('kpi-lowest-deg'),
 
+    racePaceTitle: byId('race-pace-title'),
     racePaceSubtitle: byId('race-pace-subtitle'),
     racePaceChart: byId('race-pace-chart'),
+    raceTraceTitle: byId('race-trace-title'),
+    raceTraceSubtitle: byId('race-trace-subtitle'),
     raceTraceChart: byId('race-trace-chart'),
     degradationChart: byId('degradation-chart'),
 
@@ -165,14 +180,68 @@ function getTrendFitBadge(nLaps, r2) {
   return { label: 'Line fit: Weak', cls: 'conf-low', title: `Weak linear trend fit (${n} clean laps, R²=${rTxt}) — noisy or small sample.` };
 }
 
+function resolveSessionKind(analysis) {
+  if (analysis?.session_type || analysis?.session_name) {
+    return getSessionKind(analysis);
+  }
+  const events = store.state.catalog?.events || [];
+  for (const ev of events) {
+    const sess = (ev.sessions || []).find((x) => Number(x.session_key) === Number(store.state.sessionKey));
+    if (sess) return getSessionKind(sess);
+  }
+  return 'race';
+}
+
+function getFastestCleanByDriver(laps = []) {
+  const byDriver = new Map();
+  for (const lap of laps) {
+    const dur = Number(lap.lap_duration);
+    if (!Number.isFinite(dur) || dur <= 0) continue;
+    const dNum = Number(lap.driver_number);
+    if (!byDriver.has(dNum)) byDriver.set(dNum, []);
+    byDriver.get(dNum).push(lap);
+  }
+  const results = [];
+  for (const [dNum, dLaps] of byDriver.entries()) {
+    const cleanPool = dLaps.filter((l) => l.is_clean);
+    const pool = cleanPool.length > 0 ? cleanPool : dLaps;
+    const fastest = pool.slice().sort((a, b) => Number(a.lap_duration) - Number(b.lap_duration))[0];
+    if (fastest) {
+      results.push({
+        driver_number: dNum,
+        code: fastest.driver_code,
+        best: Number(fastest.lap_duration),
+        lapNum: Number(fastest.lap_number),
+        isClean: Boolean(fastest.is_clean),
+      });
+    }
+  }
+  return results.sort((a, b) => a.best - b.best);
+}
+
 function renderRaceReadout(els, analysis, fuelCorrectionEnabled) {
   if (!els.readoutHeadline || !els.readoutDetail || !els.readoutConfidencePill) return;
   const laps = analysis.laps || [];
   const cleanLaps = laps.filter((l) => l.is_clean);
-  const paceCol = fuelCorrectionEnabled ? 'lap_duration_fuel_corrected' : 'lap_duration';
+  const kind = resolveSessionKind(analysis);
+  const isRace = kind === 'race';
+  const paceCol = fuelCorrectionEnabled && isRace ? 'lap_duration_fuel_corrected' : 'lap_duration';
   const degs = analysis.degradation || [];
   const slopeField = fuelCorrectionEnabled ? 'deg_s_per_lap_fuel' : 'deg_s_per_lap_raw';
   const r2Field = fuelCorrectionEnabled ? 'r_squared_fuel' : 'r_squared_raw';
+
+  if (els.readoutEyebrow) {
+    els.readoutEyebrow.textContent = kind === 'qualifying'
+      ? 'KEY QUALIFYING TAKEAWAY'
+      : kind === 'practice'
+        ? 'KEY PRACTICE TAKEAWAY'
+        : 'KEY RACE TAKEAWAY';
+  }
+  if (els.readoutLimitsBox) {
+    els.readoutLimitsBox.innerHTML = isRace
+      ? '<span><strong>What this shows:</strong> Clean-lap pace on a matched stint (excludes Lap 1, pit in/out, Safety Car / VSC, and 1.5×IQR outliers).</span><span><strong>What it can’t isolate:</strong> Traffic, track evolution, setup, or fuel-assumption error (0.060 s/lap default) — shifting the fuel slider changes both pace edge and trend slopes.</span>'
+      : '<span><strong>What this shows:</strong> Fastest clean flying lap per driver (excludes pit in/out laps, neutralized laps, and 1.5×IQR cool-down outliers).</span><span><strong>Session note:</strong> Qualifying and Practice compare single-lap pace without race fuel-burn adjustments or stint wear assumptions.</span>';
+  }
 
   const byDriver = new Map();
   for (const lap of cleanLaps) {
@@ -185,7 +254,22 @@ function renderRaceReadout(els, analysis, fuelCorrectionEnabled) {
     .map(([code, vals]) => ({ code, mean: vals.reduce((a, b) => a + b, 0) / vals.length, n: vals.length }))
     .sort((a, b) => a.mean - b.mean);
 
-  if (driverMeans.length >= 2) {
+  if (!isRace) {
+    const fastestList = getFastestCleanByDriver(laps);
+    if (fastestList.length >= 2) {
+      const [leader, runner] = fastestList;
+      const gap = runner.best - leader.best;
+      els.readoutHeadline.textContent = `Fastest clean lap: ${leader.code} ${formatLapTime(leader.best)} (L${leader.lapNum}) — ahead of ${runner.code} ${formatLapTime(runner.best)} (L${runner.lapNum}) by ${gap.toFixed(3)}s.`;
+      els.readoutDetail.textContent = `${cleanLaps.length}/${laps.length} clean flying laps kept across selected drivers.`;
+    } else if (fastestList.length === 1) {
+      const [only] = fastestList;
+      els.readoutHeadline.textContent = `${only.code} set a fastest clean lap of ${formatLapTime(only.best)} (Lap ${only.lapNum}).`;
+      els.readoutDetail.textContent = `${cleanLaps.length}/${laps.length} clean flying laps kept.`;
+    } else {
+      els.readoutHeadline.textContent = 'Not enough clean flying laps to summarize pace yet.';
+      els.readoutDetail.textContent = 'Select drivers or adjust cleaning filters.';
+    }
+  } else if (driverMeans.length >= 2) {
     const leader = driverMeans[0];
     const runner = driverMeans[1];
     const gap = runner.mean - leader.mean;
@@ -217,20 +301,21 @@ function renderRaceReadout(els, analysis, fuelCorrectionEnabled) {
     const degSummary = lowestDeg
       ? `Lowest trend: ${lowestDeg.driver_code} S${lowestDeg.stint_number} (${getCompoundMeta(lowestDeg.compound).short}, ${formatSlope(lowestDeg[slopeField])} s/lap, ${getTrendFitBadge(lowestDeg.n_clean_laps, lowestDeg[r2Field]).label}).`
       : '';
-    const selContext = new URLSearchParams(window.location.search).has('drivers') ? 'From URL.' : 'Default sample.';
-    els.readoutDetail.textContent = `${pooledSummary} ${degSummary} ${selContext}`.trim();
+    els.readoutDetail.textContent = `${pooledSummary} ${degSummary}`.trim();
   } else if (driverMeans.length === 1) {
     els.readoutHeadline.textContent = `${driverMeans[0].code} averaged ${formatLapTime(driverMeans[0].mean)} across ${driverMeans[0].n} clean laps.`;
-    els.readoutDetail.textContent = `${cleanLaps.length}/${laps.length} driver-laps kept.`;
+    els.readoutDetail.textContent = `${cleanLaps.length}/${laps.length} clean laps kept.`;
   } else {
     els.readoutHeadline.textContent = 'Not enough clean laps to summarize pace yet.';
     els.readoutDetail.textContent = 'Select drivers or adjust cleaning filters.';
   }
 
-  const sampleOk = cleanLaps.length >= 20 && driverMeans.every((d) => d.n >= 8);
+  const sampleOk = isRace
+    ? cleanLaps.length >= 20 && driverMeans.every((d) => d.n >= 8)
+    : cleanLaps.length >= 4 && driverMeans.every((d) => d.n >= 2);
   const overallConf = sampleOk
     ? { label: `Pace Sample: ${cleanLaps.length}/${laps.length} Clean Laps`, cls: 'conf-high' }
-    : cleanLaps.length >= 8
+    : cleanLaps.length >= (isRace ? 8 : 2)
       ? { label: `Limited Sample: ${cleanLaps.length} Clean Laps`, cls: 'conf-med' }
       : { label: `Low Sample: ${cleanLaps.length} Clean Laps`, cls: 'conf-low' };
   els.readoutConfidencePill.textContent = overallConf.label;
@@ -239,8 +324,58 @@ function renderRaceReadout(els, analysis, fuelCorrectionEnabled) {
 
 function renderEasyWorkspace(els, analysis, fuelCorrectionEnabled, fuelEffect) {
   if (!els.easyHeadline) return;
+  const kind = resolveSessionKind(analysis);
+  const isRace = kind === 'race';
+  const isSingle = store.state.selectedDrivers.length === 1;
+
+  if (els.easyEyebrow) {
+    els.easyEyebrow.textContent = kind === 'qualifying'
+      ? 'QUALIFYING TAKEAWAY'
+      : kind === 'practice'
+        ? 'PRACTICE TAKEAWAY'
+        : 'RACE TAKEAWAY';
+  }
+  if (els.easyTelemetryTitle) {
+    els.easyTelemetryTitle.textContent = isSingle ? 'Fastest-Clean-Lap Speed Trace' : 'Fastest-Clean-Lap Speed Comparison';
+  }
+  if (els.easyTelemetrySubtitle) {
+    els.easyTelemetrySubtitle.textContent = isRace
+      ? (isSingle
+        ? 'Fastest clean racing lap (excludes Lap 1, pit, SC/VSC & IQR outliers) • 25-Minisector Track Map • Full 7-channel telemetry is in Advanced View'
+        : 'Fastest clean racing lap per driver (excludes Lap 1, pit, SC/VSC & IQR outliers) • 25-Minisector Track Dominance • Full 7-channel telemetry is in Advanced View')
+      : (isSingle
+        ? 'Fastest clean flying lap (excludes pit in/out & cool-down outliers) • 25-Minisector Track Map • Full 7-channel telemetry is in Advanced View'
+        : 'Fastest clean flying lap per driver (excludes pit in/out & cool-down outliers) • 25-Minisector Track Dominance • Full 7-channel telemetry is in Advanced View');
+  }
+  if (els.easyMetricPaceLabel) {
+    els.easyMetricPaceLabel.textContent = !isRace
+      ? (isSingle ? 'Fastest Clean Lap' : 'Fastest Clean Lap Gap')
+      : (isSingle ? 'Average Clean Pace' : 'Pace Difference (Est. vs Raw)');
+  }
+  if (els.easyMetricPaceSub) {
+    els.easyMetricPaceSub.textContent = !isRace
+      ? (isSingle ? 'Best clean flying lap time in this session.' : 'Time gap between each driver’s fastest clean flying lap.')
+      : (isSingle ? 'Mean clean racing lap pace.' : 'Fuel adjustment is an estimate for lighter cars late in the race.');
+  }
+  if (els.easyMetricLapsLabel) {
+    els.easyMetricLapsLabel.textContent = isSingle ? 'Clean Laps Kept' : (isRace ? 'Clean Laps Compared' : 'Flying Laps Kept');
+  }
+  if (els.easyMetricLapsSub) {
+    els.easyMetricLapsSub.textContent = isRace
+      ? 'Excludes Lap 1, pit in/out laps, Safety Car/VSC, and outliers.'
+      : 'Excludes pit in/out laps, neutralized laps, and slow/cool-down outliers.';
+  }
+  if (els.easyMetricBasisLabel) {
+    els.easyMetricBasisLabel.textContent = isSingle ? 'Analysis Scope' : (isRace ? 'Comparison Basis' : 'Fastest Lap Basis');
+  }
+  if (els.easyMetricBasisSub) {
+    els.easyMetricBasisSub.textContent = isSingle
+      ? 'Single-driver clean-lap summary.'
+      : (isRace ? 'Matched race stint when both drivers have clean laps.' : 'Fastest clean lap per driver (matches the telemetry cards below).');
+  }
+
   if (!analysis) {
-    els.easyHeadline.textContent = 'Select at least one driver to see who had the faster pace.';
+    els.easyHeadline.textContent = 'Select at least one driver to see session pace and telemetry.';
     if (els.easySamplePill) { els.easySamplePill.textContent = 'Awaiting Drivers'; els.easySamplePill.className = 'confidence-pill conf-med'; }
     odometerUpdate(els.easyMetricPace, '—', { animate: false });
     odometerUpdate(els.easyMetricLaps, '—', { animate: false });
@@ -250,7 +385,7 @@ function renderEasyWorkspace(els, analysis, fuelCorrectionEnabled, fuelEffect) {
 
   const laps = analysis.laps || [];
   const cleanLaps = laps.filter((l) => l.is_clean);
-  const paceCol = fuelCorrectionEnabled ? 'lap_duration_fuel_corrected' : 'lap_duration';
+  const paceCol = fuelCorrectionEnabled && isRace ? 'lap_duration_fuel_corrected' : 'lap_duration';
   const byDriver = new Map();
   for (const lap of cleanLaps) {
     const val = Number(lap[paceCol]);
@@ -264,15 +399,40 @@ function renderEasyWorkspace(els, analysis, fuelCorrectionEnabled, fuelEffect) {
 
   odometerUpdate(els.easyMetricLaps, `${cleanLaps.length} of ${laps.length} laps`);
   if (els.easyCaveat) {
-    els.easyCaveat.textContent = fuelCorrectionEnabled
-      ? `Based on clean racing laps (excludes Lap 1, pit stops, and Safety Car laps). Fuel adjustment (${Number(fuelEffect).toFixed(3)}s/lap) is an estimate and cannot separate traffic or track evolution.`
-      : 'Based on clean racing laps (excludes Lap 1, pit stops, and Safety Car laps). Showing raw lap times with fuel adjustment turned off.';
+    els.easyCaveat.textContent = !isRace
+      ? 'Based on clean flying laps (excludes pit in/out laps, neutralized laps, and slow/cool-down outliers). Qualifying and Practice sessions do not apply race fuel-burn adjustments.'
+      : fuelCorrectionEnabled
+        ? `Based on clean racing laps (excludes Lap 1, pit stops, and Safety Car laps). Fuel adjustment (${Number(fuelEffect).toFixed(3)}s/lap) is an estimate and cannot separate traffic or track evolution.`
+        : 'Based on clean racing laps (excludes Lap 1, pit stops, and Safety Car laps). Showing raw lap times with fuel adjustment turned off.';
   }
 
-  const sampleOk = cleanLaps.length >= 20 && driverMeans.every((d) => d.n >= 8);
+  const sampleOk = isRace
+    ? cleanLaps.length >= 20 && driverMeans.every((d) => d.n >= 8)
+    : cleanLaps.length >= 4 && driverMeans.every((d) => d.n >= 2);
   if (els.easySamplePill) {
     els.easySamplePill.textContent = `${cleanLaps.length}/${laps.length} Clean Laps`;
-    els.easySamplePill.className = `confidence-pill ${sampleOk ? 'conf-high' : cleanLaps.length >= 8 ? 'conf-med' : 'conf-low'}`;
+    els.easySamplePill.className = `confidence-pill ${sampleOk ? 'conf-high' : cleanLaps.length >= (isRace ? 8 : 2) ? 'conf-med' : 'conf-low'}`;
+  }
+
+  if (!isRace) {
+    const fastestList = getFastestCleanByDriver(laps);
+    if (fastestList.length >= 2) {
+      const [leader, runner] = fastestList;
+      const gap = runner.best - leader.best;
+      els.easyHeadline.textContent = `${leader.code} ${formatLapTime(leader.best)} — ahead of ${runner.code} (${formatLapTime(runner.best)}) by ${gap.toFixed(3)}s.`;
+      odometerUpdate(els.easyMetricPace, `${gap.toFixed(3)}s (${leader.code} faster)`);
+      if (els.easyMetricBasis) els.easyMetricBasis.textContent = `Fastest clean lap (${leader.code} L${leader.lapNum} vs ${runner.code} L${runner.lapNum})`;
+    } else if (fastestList.length === 1) {
+      const [only] = fastestList;
+      els.easyHeadline.textContent = `${only.code} set a fastest clean lap of ${formatLapTime(only.best)} (Lap ${only.lapNum}).`;
+      odometerUpdate(els.easyMetricPace, formatLapTime(only.best));
+      if (els.easyMetricBasis) els.easyMetricBasis.textContent = `Single driver (L${only.lapNum})`;
+    } else {
+      els.easyHeadline.textContent = 'Not enough clean flying laps to summarize pace yet.';
+      odometerUpdate(els.easyMetricPace, '—', { animate: false });
+      if (els.easyMetricBasis) els.easyMetricBasis.textContent = 'Insufficient clean laps';
+    }
+    return;
   }
 
   if (driverMeans.length >= 2) {
@@ -379,10 +539,19 @@ export function renderStrategyWorkspace({ els, strategyCharts, getDriversMap, re
     : '';
   els.cleaningBreakdown.innerHTML = `<div class="breakdown-header">Counts below are driver-laps (summed across selected drivers):</div>` + breakdownRows.join('') + auditHtml;
 
+  const isRace = resolveSessionKind(analysis) === 'race';
+  const isSingle = store.state.selectedDrivers.length === 1;
+
   els.kpiCleanLaps.textContent = `${cleanCount} / ${totalCount}`;
-  els.kpiFuelModel.textContent = fuelCorrectionEnabled ? `Fuel-Adj (${Number(fuelEffect).toFixed(3)} s/lap)` : 'Raw Lap Times (OFF)';
+  els.kpiFuelModel.textContent = !isRace
+    ? 'N/A (Non-Race)'
+    : fuelCorrectionEnabled
+      ? `Fuel-Adj (${Number(fuelEffect).toFixed(3)} s/lap)`
+      : 'Raw Lap Times (OFF)';
   const neutral = analysis.neutralized_laps || [];
-  els.kpiNeutralized.textContent = neutral.length ? `${neutral.length} race laps (${neutral.slice(0, 4).join(', ')}${neutral.length > 4 ? '…' : ''})` : 'None (Green)';
+  els.kpiNeutralized.textContent = neutral.length
+    ? `${neutral.length} ${isRace ? 'race ' : ''}laps (${neutral.slice(0, 4).join(', ')}${neutral.length > 4 ? '…' : ''})`
+    : 'None (Green)';
 
   const ideals = (analysis.ideal_laps || []).filter((i) => Number.isFinite(Number(i.ideal_lap_s)));
   els.kpiBestIdeal.textContent = ideals.length
@@ -405,13 +574,28 @@ export function renderStrategyWorkspace({ els, strategyCharts, getDriversMap, re
   renderRaceReadout(els, analysis, fuelCorrectionEnabled);
   renderEasyWorkspace(els, analysis, fuelCorrectionEnabled, fuelEffect);
 
+  if (els.racePaceTitle) {
+    els.racePaceTitle.textContent = isRace ? 'Race Pace & Track Status' : 'Lap Times & Track Status';
+  }
   if (els.racePaceSubtitle) {
-    els.racePaceSubtitle.textContent = fuelCorrectionEnabled
-      ? `Fuel-corrected lap times (-${Number(fuelEffect).toFixed(3)} s/lap remaining fuel) • Drag or use slider to zoom`
-      : 'Raw lap times (fuel correction OFF) • Drag or use slider to zoom';
+    els.racePaceSubtitle.textContent = !isRace
+      ? 'Raw lap times (m:ss.SSS) • Drag or use slider to zoom'
+      : fuelCorrectionEnabled
+        ? `Fuel-corrected lap times (-${Number(fuelEffect).toFixed(3)} s/lap remaining fuel) • Drag or use slider to zoom`
+        : 'Raw lap times (fuel correction OFF) • Drag or use slider to zoom';
+  }
+  if (els.raceTraceTitle) {
+    els.raceTraceTitle.textContent = isRace ? 'Pit-Wall Cumulative Race Trace' : 'Session Cumulative Delta';
+  }
+  if (els.raceTraceSubtitle) {
+    els.raceTraceSubtitle.textContent = isSingle
+      ? 'Time delta vs driver mean lap (s) • Higher = Faster'
+      : isRace
+        ? 'Time delta vs comparison mean pace (s) • Higher = Ahead on track'
+        : 'Time delta vs session mean lap (s) • Higher = Faster';
   }
 
-  strategyCharts.renderAll({ analysis, driversMap: getDriversMap(), fuelCorrectionEnabled, showOutliers, theme });
+  strategyCharts.renderAll({ analysis, driversMap: getDriversMap(), fuelCorrectionEnabled: isRace && fuelCorrectionEnabled, showOutliers, theme });
   renderDegradationTable(els, degs, fuelCorrectionEnabled);
   renderIdealLapsTable(els, analysis.ideal_laps || [], analysis.laps || []);
   renderPitCrossoverTable(els, analysis.pit_crossovers || []);

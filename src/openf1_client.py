@@ -131,6 +131,11 @@ class OpenF1Client:
     def get_sessions_for_year(self, year: int) -> list[dict[str, Any]]:
         return self.get("sessions", {"year": year})
 
+    def get_session_by_key(self, session_key: int) -> dict[str, Any] | None:
+        """Return session metadata for a specific session_key, or None if not found."""
+        sessions = self.get("sessions", {"session_key": session_key})
+        return sessions[0] if sessions else None
+
     def get_session(self, year: int, country_name: str, session_name: str = "Race") -> dict[str, Any]:
         """Return the matching session metadata dictionary."""
         sessions = self.get(

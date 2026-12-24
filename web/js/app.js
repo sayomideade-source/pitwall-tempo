@@ -31,6 +31,7 @@ const setStatus = (t, on = false) => {
   renderStatusWithCheck(els.statusPill, t, { showCheck, isLoading: Boolean(on) });
 };
 const showError = (m) => { if (els.errorBanner) { if (els.errorBannerText) els.errorBannerText.textContent = m || ''; else els.errorBanner.textContent = m || ''; els.errorBanner.classList.toggle('hidden', !m); } };
+const showNotice = (m) => { if (els.noticeBanner) { if (els.noticeBannerText) els.noticeBannerText.textContent = m || ''; else els.noticeBanner.textContent = m || ''; els.noticeBanner.classList.toggle('hidden', !m); } };
 const showToast = (m) => { if (els.toastContainer) { const el = Object.assign(document.createElement('div'), { className: 'toast-item', textContent: m }); els.toastContainer.appendChild(el); window.setTimeout(() => el.remove(), 2800); } };
 
 function getDriversMap() {
@@ -146,6 +147,29 @@ function findEventBySession(events = [], key) {
   return null;
 }
 
+function findMatchingEvent(events = [], prevEvent) {
+  if (!prevEvent) return null;
+  const norm = (v) => String(v || '').trim().toLowerCase();
+  const prevCountry = norm(prevEvent.country_name);
+  const prevCircuit = norm(prevEvent.circuit_short_name);
+  const prevLoc = norm(prevEvent.location);
+  return events.find((ev) => (
+    (prevCountry && norm(ev.country_name) === prevCountry) ||
+    (prevCircuit && norm(ev.circuit_short_name) === prevCircuit) ||
+    (prevLoc && norm(ev.location) === prevLoc)
+  )) || null;
+}
+
+function findMatchingSession(sessions = [], prevSession) {
+  if (!prevSession) return null;
+  const norm = (v) => String(v || '').trim().toLowerCase();
+  const prevName = norm(prevSession.session_name);
+  const prevType = norm(prevSession.session_type);
+  return sessions.find((s) => prevName && norm(s.session_name) === prevName)
+    || sessions.find((s) => prevType && norm(s.session_type) === prevType)
+    || null;
+}
+
 function updateBanner() {
   const found = findEventBySession(store.state.catalog?.events, store.state.sessionKey);
   if (!els.banner) return;
@@ -186,7 +210,7 @@ function renderCatalogSelects() {
   updateBanner();
 }
 
-function drawDrivers() { renderDriverGrid({ els }); }
+function drawDrivers({ loading = false } = {}) { renderDriverGrid({ els, loading }); }
 
 async function refreshAnalysis({ keepLoading = false } = {}) {
   const { sessionKey, selectedDrivers, fuelEffect, iqrK, pitLoss } = store.state;
@@ -237,6 +261,7 @@ async function syncAnalysisAndTelemetry({ autoCompare = true } = {}) {
 async function loadSession(sessionKey, { autoTel = false } = {}) {
   setStatus('Loading drivers…', true);
   showError('');
+  drawDrivers({ loading: true });
   try {
     const resp = await fetchSessionDrivers(sessionKey);
     const roster = (resp.drivers || []).map((d) => ({
@@ -245,9 +270,17 @@ async function loadSession(sessionKey, { autoTel = false } = {}) {
       team_colour: normalizeHexColor(d.team_colour),
     }));
     const valid = new Set(roster.map((d) => d.driver_number));
-    let active = store.state.selectedDrivers.filter((n) => valid.has(Number(n)));
+    const prevSelected = store.state.selectedDrivers.slice(0, 2);
+    let active = prevSelected.filter((n) => valid.has(Number(n)));
+    if (store.state.explicitDriversFromUrl && active.length < prevSelected.length) {
+      if (!active.length) {
+        showNotice('Requested driver(s) in URL were not found in this session — fell back to default comparison.');
+      } else {
+        showNotice('One of the drivers in the URL was not found in this session — showing available driver.');
+      }
+    }
     if (!active.length && roster.length) active = valid.has(14) && valid.has(55) ? [14, 55] : roster.slice(0, Math.min(2, roster.length)).map((d) => d.driver_number);
-    store.update({ sessionKey: Number(sessionKey), driversRoster: roster, selectedDrivers: active });
+    store.update({ sessionKey: Number(sessionKey), driversRoster: roster, selectedDrivers: active, explicitDriversFromUrl: false });
     drawDrivers();
     const shouldAutoCompare = !autoTel && active.length > 0;
     const ok = await refreshAnalysis({ keepLoading: Boolean((autoTel && store.state.telemetryLapIds.length) || shouldAutoCompare) });
@@ -256,29 +289,74 @@ async function loadSession(sessionKey, { autoTel = false } = {}) {
     else if (shouldAutoCompare) await telCtrl.compareFastestLaps({ scroll: false, switchView: false });
     else telCtrl.render();
   } catch (err) {
+    drawDrivers({ loading: false });
     setStatus('Error', false);
     showError(`Failed to load session ${sessionKey}: ${err.message}`);
   }
 }
 
-async function loadYearCatalog(year, { preserve = true } = {}) {
+async function loadYearCatalog(year, { preserve = true, isSeasonSwitch = false } = {}) {
+  const prevFound = findEventBySession(store.state.catalog?.events, store.state.sessionKey);
+  const requestedSessionKey = store.state.sessionKey;
+  const explicitSessionFromUrl = store.state.explicitSessionFromUrl;
   setStatus(`Loading ${year} catalog…`, true);
   showError('');
+  if (isSeasonSwitch) {
+    showNotice('');
+    analysisAbort?.abort();
+    store.update({ driversRoster: [], analysis: null, telemetry: null, telemetryLapIds: [] }, { syncUrl: false, notify: false });
+    drawDrivers({ loading: true });
+    if (els.banner) els.banner.textContent = `${year} Season • Loading…`;
+  }
   try {
     const catalog = await fetchCatalog(year);
     const events = catalog.events || [];
-    const found = preserve && store.state.sessionKey ? findEventBySession(events, store.state.sessionKey) : null;
-    const picked = found ? { meetingKey: found.event.meeting_key, sessionKey: found.session.session_key } : pickDefaultSession(events);
-    const changed = Number(picked?.sessionKey) !== Number(store.state.sessionKey);
+    let picked = preserve && requestedSessionKey ? findEventBySession(events, requestedSessionKey) : null;
+    if (picked) {
+      picked = { meetingKey: picked.event.meeting_key, sessionKey: picked.session.session_key };
+    } else if (isSeasonSwitch && prevFound) {
+      const matchedEv = findMatchingEvent(events, prevFound.event);
+      if (matchedEv) {
+        const matchedSess = findMatchingSession(matchedEv.sessions || [], prevFound.session);
+        if (matchedSess) {
+          picked = { meetingKey: matchedEv.meeting_key, sessionKey: matchedSess.session_key };
+        } else {
+          const sList = matchedEv.sessions || [];
+          const fallbackSess = sList.find(isRace) || sList[sList.length - 1];
+          if (fallbackSess) {
+            picked = { meetingKey: matchedEv.meeting_key, sessionKey: fallbackSess.session_key };
+            showNotice(`${prevFound.session.session_name} was not held in ${year} ${matchedEv.country_name} — switched to ${fallbackSess.session_name}.`);
+          }
+        }
+      }
+      if (!picked) {
+        picked = pickDefaultSession(events);
+        const fb = findEventBySession(events, picked?.sessionKey);
+        showNotice(`${prevFound.event.country_name} GP is not available in ${year} — switched to ${fb?.event?.country_name || 'default'} (${fb?.session?.session_name || 'Race'}).`);
+      }
+    } else {
+      picked = pickDefaultSession(events);
+      if (explicitSessionFromUrl && requestedSessionKey && !isSeasonSwitch) {
+        const fb = findEventBySession(events, picked?.sessionKey);
+        showNotice(`Session #${requestedSessionKey} was not found in ${year} — fell back to ${fb?.event?.country_name || 'default'} (${fb?.session?.session_name || 'Race'}).`);
+      }
+    }
+
+    const changed = Number(picked?.sessionKey) !== Number(requestedSessionKey);
     store.update({
       year: Number(year), catalog,
       meetingKey: picked?.meetingKey ?? null, sessionKey: picked?.sessionKey ?? null,
+      explicitSessionFromUrl: false,
       ...(changed ? { telemetryLapIds: [], telemetry: null } : {}),
     });
     renderCatalogSelects();
     if (picked?.sessionKey) await loadSession(picked.sessionKey, { autoTel: !changed });
-    else setStatus('No sessions', false);
+    else {
+      drawDrivers({ loading: false });
+      setStatus('No sessions', false);
+    }
   } catch (err) {
+    drawDrivers({ loading: false });
     setStatus('Error', false);
     showError(`Failed to load ${year} season catalog: ${err.message}`);
   }
@@ -289,21 +367,24 @@ function bindEvents() {
   els.themeToggle?.addEventListener('click', () => { const n = store.state.theme === 'dark' ? 'light' : 'dark'; store.update({ theme: n }, { syncUrl: false }); applyTheme(n); });
   els.shareLinkBtn?.addEventListener('click', () => copyShareLink(showToast));
   els.exportCsvBtn?.addEventListener('click', () => exportCleanedCsv(showToast));
-  els.yearSelect?.addEventListener('change', (e) => loadYearCatalog(Number.parseInt(e.target.value, 10), { preserve: false }));
+  els.noticeDismissBtn?.addEventListener('click', () => showNotice(''));
+  els.yearSelect?.addEventListener('change', (e) => loadYearCatalog(Number.parseInt(e.target.value, 10), { preserve: true, isSeasonSwitch: true }));
   els.eventSelect?.addEventListener('change', async (e) => {
     const meetingKey = Number.parseInt(e.target.value, 10);
     const ev = (store.state.catalog?.events || []).find((x) => Number(x.meeting_key) === meetingKey);
     const sList = ev?.sessions || [];
     const race = sList.find(isRace) || sList[sList.length - 1];
     if (!race) return;
-    store.update({ meetingKey, sessionKey: race.session_key, telemetryLapIds: [], telemetry: null });
+    showNotice('');
+    store.update({ meetingKey, sessionKey: race.session_key, driversRoster: [], telemetryLapIds: [], telemetry: null });
     renderCatalogSelects();
     await loadSession(race.session_key);
   });
   els.sessionSelect?.addEventListener('change', async (e) => {
     const k = Number.parseInt(e.target.value, 10);
     if (!Number.isFinite(k)) return;
-    store.update({ sessionKey: k, telemetryLapIds: [], telemetry: null });
+    showNotice('');
+    store.update({ sessionKey: k, driversRoster: [], telemetryLapIds: [], telemetry: null });
     updateBanner();
     await loadSession(k);
   });
@@ -311,10 +392,17 @@ function bindEvents() {
   els.driverGrid?.addEventListener('click', async (e) => {
     const dNum = Number.parseInt(e.target.closest('.driver-tile')?.dataset?.driver, 10);
     if (!Number.isFinite(dNum)) return;
-    topDriversAbort?.abort();
     const cur = store.state.selectedDrivers.slice();
     const idx = cur.indexOf(dNum);
-    if (idx >= 0) cur.splice(idx, 1); else cur.push(dNum);
+    if (idx >= 0) {
+      cur.splice(idx, 1);
+    } else if (cur.length >= 2) {
+      showToast('Compare 2 drivers — deselect one first');
+      return;
+    } else {
+      cur.push(dNum);
+    }
+    topDriversAbort?.abort();
     store.update({ selectedDrivers: cur });
     drawDrivers();
     await syncAnalysisAndTelemetry();
@@ -427,6 +515,9 @@ function bindEvents() {
 
 async function bootstrap() {
   store.initFromUrl();
+  if (store.state.urlWarnings?.length) {
+    showNotice(store.state.urlWarnings.join(' '));
+  }
   if (els.yearSelect) els.yearSelect.value = String(store.state.year);
   if (els.fuelToggle) els.fuelToggle.checked = Boolean(store.state.fuelCorrectionEnabled);
   if (els.fuelSlider) els.fuelSlider.value = Number(store.state.fuelEffect).toFixed(3);

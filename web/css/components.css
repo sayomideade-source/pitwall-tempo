@@ -385,14 +385,16 @@
 }
 .tel-hero-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
   gap: 18px;
-  align-items: start;
+  align-items: center;
   margin-bottom: 12px;
 }
-.tel-hero-left { display: flex; flex-direction: column; gap: 10px; min-width: 0; max-width: 100%; }
-#telemetry-workspace .tel-hero-row { grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
-@media (max-width: 1020px) { .tel-hero-row, #telemetry-workspace .tel-hero-row { grid-template-columns: minmax(0, 1fr); } }
+.tel-hero-left { display: flex; flex-direction: column; gap: 12px; min-width: 0; max-width: 100%; }
+#easy-workspace .track-canvas-hero { height: 240px !important; }
+#telemetry-workspace .tel-hero-row { grid-template-columns: minmax(280px, 0.85fr) minmax(360px, 1.15fr); gap: 16px; align-items: start; }
+#telemetry-workspace .track-canvas-hero { height: 340px !important; }
+@media (max-width: 1020px) { .tel-hero-row, #telemetry-workspace .tel-hero-row { grid-template-columns: minmax(0, 1fr); align-items: start; } }
 .tel-hero-cards { margin-bottom: 0 !important; align-items: flex-start; }
 .tel-hero-map {
   background: var(--bg-elevated);

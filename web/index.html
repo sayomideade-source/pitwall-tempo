@@ -102,30 +102,31 @@
 
 <main class="workspace" id="main-workspace">
 <div class="error-banner hidden" id="error-banner" role="alert"><span id="error-banner-text"></span><button type="button" class="btn btn-sm btn-secondary" id="retry-load-btn">Retry</button></div>
+<div class="notice-banner hidden" id="notice-banner" role="status" aria-live="polite"><span id="notice-banner-text"></span><button type="button" class="btn btn-sm btn-ghost" id="notice-dismiss-btn" aria-label="Dismiss notice">Dismiss</button></div>
 
 <section class="workspace-section" id="easy-workspace" aria-label="Easy View Summary">
 <article class="race-readout-card easy-readout-card" id="easy-readout-card" aria-live="polite">
 <div class="race-readout-top">
-<div class="race-readout-title-row"><span class="readout-eyebrow">RACE TAKEAWAY</span><span class="confidence-pill conf-med" id="easy-sample-pill">Analyzing…</span></div>
+<div class="race-readout-title-row"><span class="readout-eyebrow" id="easy-eyebrow">RACE TAKEAWAY</span><span class="confidence-pill conf-med" id="easy-sample-pill">Analyzing…</span></div>
 <button type="button" class="btn btn-secondary btn-sm" id="easy-to-advanced-btn">Advanced View</button>
 </div>
-<p class="race-readout-headline easy-headline" id="easy-headline">Loading race comparison…</p>
+<p class="race-readout-headline easy-headline" id="easy-headline">Loading session comparison…</p>
 <p class="easy-caveat" id="easy-caveat">Based on clean racing laps (excludes Lap 1, pit stops, and Safety Car laps). Fuel adjustment is an estimate (~0.060s/lap) and cannot separate traffic or track evolution.</p>
 </article>
 
 <div class="easy-metrics-grid" id="easy-metrics-grid">
 <div class="kpi-card easy-metric-card">
-<span class="kpi-label">Pace Difference (Est. vs Raw)</span>
+<span class="kpi-label" id="easy-metric-pace-label">Pace Difference (Est. vs Raw)</span>
 <strong class="kpi-value easy-metric-value" id="easy-metric-pace">—</strong>
 <span class="easy-metric-sub" id="easy-metric-pace-sub">Fuel adjustment is an estimate for lighter cars late in the race.</span>
 </div>
 <div class="kpi-card easy-metric-card">
-<span class="kpi-label">Clean Laps Compared</span>
+<span class="kpi-label" id="easy-metric-laps-label">Clean Laps Compared</span>
 <strong class="kpi-value easy-metric-value" id="easy-metric-laps">—</strong>
 <span class="easy-metric-sub" id="easy-metric-laps-sub">Excludes Lap 1, pit in/out laps, Safety Car/VSC, and outliers.</span>
 </div>
 <div class="kpi-card easy-metric-card">
-<span class="kpi-label">Comparison Basis</span>
+<span class="kpi-label" id="easy-metric-basis-label">Comparison Basis</span>
 <strong class="kpi-value easy-metric-value" id="easy-metric-basis">—</strong>
 <span class="easy-metric-sub" id="easy-metric-basis-sub">Matched race stint when both drivers have clean laps.</span>
 </div>
@@ -133,7 +134,7 @@
 
 <article class="panel-card" id="easy-telemetry-card">
 <header class="panel-header">
-<div><h2 class="panel-title">Fastest-Clean-Lap Speed Comparison</h2><p class="panel-subtitle">Fastest clean racing lap per driver (excludes Lap 1, pit, SC/VSC &amp; IQR outliers) • 25-Minisector Track Dominance • Full 7-channel telemetry is in Advanced View</p></div>
+<div><h2 class="panel-title" id="easy-telemetry-title">Fastest-Clean-Lap Speed Comparison</h2><p class="panel-subtitle" id="easy-telemetry-subtitle">Fastest clean racing lap per driver (excludes Lap 1, pit, SC/VSC &amp; IQR outliers) • 25-Minisector Track Dominance • Full 7-channel telemetry is in Advanced View</p></div>
 <div class="panel-legend-pills"><span class="legend-chip chip-cyan" id="easy-lap-summary-chip">Fastest clean laps ready</span></div>
 </header>
 <div class="tel-hero-row">
@@ -266,7 +267,7 @@
 <section class="workspace-section" id="strategy-workspace" aria-label="Session and Strategy Workspace">
 <article class="race-readout-card" id="race-readout-banner" aria-live="polite">
 <div class="race-readout-top">
-<div class="race-readout-title-row"><span class="readout-eyebrow">KEY RACE TAKEAWAY</span><span class="confidence-pill conf-med" id="readout-confidence-pill">Analyzing…</span></div>
+<div class="race-readout-title-row"><span class="readout-eyebrow" id="readout-eyebrow">KEY RACE TAKEAWAY</span><span class="confidence-pill conf-med" id="readout-confidence-pill">Analyzing…</span></div>
 <button type="button" class="btn-link" id="readout-guide-toggle" aria-expanded="false">Model details &amp; guide</button>
 </div>
 <p class="race-readout-headline" id="readout-headline">Loading session comparison…</p>
@@ -301,14 +302,14 @@
 <div class="charts-two-col">
 <article class="panel-card">
 <header class="panel-header">
-<div><h2 class="panel-title">Race Pace &amp; Track Status</h2><p class="panel-subtitle" id="race-pace-subtitle">Fuel-corrected lap times (m:ss.SSS) • Drag or use slider to zoom</p></div>
+<div><h2 class="panel-title" id="race-pace-title">Race Pace &amp; Track Status</h2><p class="panel-subtitle" id="race-pace-subtitle">Fuel-corrected lap times (m:ss.SSS) • Drag or use slider to zoom</p></div>
 <div class="panel-legend-pills"><span class="legend-chip chip-amber">Safety Car / VSC (Slowed)</span><span class="legend-chip chip-muted">× Outlier / Flagged</span></div>
 </header>
 <div class="chart-box chart-pace" id="race-pace-chart"></div>
 </article>
 <article class="panel-card">
 <header class="panel-header">
-<div><h2 class="panel-title">Pit-Wall Cumulative Race Trace</h2><p class="panel-subtitle">Time delta vs comparison mean pace (s) • Higher = Ahead on track</p></div>
+<div><h2 class="panel-title" id="race-trace-title">Pit-Wall Cumulative Race Trace</h2><p class="panel-subtitle" id="race-trace-subtitle">Time delta vs comparison mean pace (s) • Higher = Ahead on track</p></div>
 <div class="panel-legend-pills"><span class="legend-chip chip-cyan">▲ Pit Stop</span></div>
 </header>
 <div class="chart-box chart-trace" id="race-trace-chart"></div>
