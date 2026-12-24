@@ -541,6 +541,22 @@ def test_race_control_deleted_flag_is_driver_specific():
     assert flags_41["deleted"] is True
 
 
+def test_cross_view_lap_time_and_gap_arithmetic_consistency():
+    client = TestClient(create_app(StubOpenF1Client()))
+    analysis = client.get("/api/sessions/7953/analysis?drivers=4,81").json()
+    fcl = analysis.get("fastest_clean_laps", [])
+    assert len(fcl) == 2
+    tokens = ",".join(f"{e['driver_number']}:{e['lap_number']}" for e in fcl)
+    tel = client.get(f"/api/sessions/7953/telemetry?laps={tokens}").json()
+    assert len(tel["laps"]) == 2
+    by_code = {e["driver_code"]: e["lap_duration_s"] for e in fcl}
+    for lap in tel["laps"]:
+        assert abs(lap["lap_duration_s"] - by_code[lap["driver_code"]]) <= 0.001
+    sorted_laps = sorted(tel["laps"], key=lambda x: x["lap_duration_s"])
+    expected_gap = round(sorted_laps[1]["lap_duration_s"] - sorted_laps[0]["lap_duration_s"], 3)
+    assert round(sorted_laps[1]["gap_to_ref_s"], 3) == expected_gap
+
+
 def test_more_than_two_drivers_rejected_with_400():
     client = TestClient(create_app(StubOpenF1Client()))
 
