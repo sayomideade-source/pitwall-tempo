@@ -427,7 +427,13 @@ async function loadYearCatalog(year, { preserve = true, isSeasonSwitch = false }
 }
 
 function bindEvents() {
-  for (const b of els.viewTabs) b.addEventListener('click', () => { store.update({ viewMode: b.dataset.view }); applyViewMode(b.dataset.view, { scrollTop: true }); });
+  for (const b of els.viewTabs) {
+    b.addEventListener('click', () => { store.update({ viewMode: b.dataset.view }); applyViewMode(b.dataset.view, { scrollTop: true }); });
+    if (b.dataset.view === 'sim') {
+      b.addEventListener('mouseenter', () => simCtrl?.prefetchActive());
+      b.addEventListener('focus', () => simCtrl?.prefetchActive());
+    }
+  }
   els.themeToggle?.addEventListener('click', () => { const n = store.state.theme === 'dark' ? 'light' : 'dark'; store.update({ theme: n }, { syncUrl: false }); applyTheme(n); });
   els.shareLinkBtn?.addEventListener('click', () => copyShareLink(showToast));
   els.exportCsvBtn?.addEventListener('click', () => exportCleanedCsv(showToast));

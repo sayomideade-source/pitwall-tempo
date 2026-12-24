@@ -8,6 +8,62 @@ import { normalizeHexColor } from './state.js';
 
 const DEFAULT_DRIVER_COLORS = ['#22D3EE', '#F97316'];
 
+async function _fetchJsonWithTimeoutRetry(url, { signal, timeoutMs = 15000, retries = 1 } = {}) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    const onOuterAbort = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) {
+        window.clearTimeout(timer);
+        const abortErr = new Error('Aborted');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      signal.addEventListener('abort', onOuterAbort, { once: true });
+    }
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        let detail = `HTTP ${res.status}`;
+        try {
+          const body = await res.json();
+          if (body?.detail) {
+            detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail);
+          }
+        } catch (_) {
+          // ignore parse failure
+        }
+        const err = new Error(detail);
+        if (res.status >= 500 && attempt < retries) {
+          lastErr = err;
+          continue;
+        }
+        throw err;
+      }
+      return await res.json();
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      lastErr = err;
+      if (attempt >= retries) {
+        if (err?.name === 'AbortError') {
+          throw new Error('Request timed out — please retry');
+        }
+        throw err;
+      }
+    } finally {
+      window.clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onOuterAbort);
+    }
+  }
+  throw lastErr || new Error('Request failed');
+}
+
 /**
  * Fetch lap-by-lap replay data for two drivers on a specific lap.
  * @param {number|string} sessionKey
@@ -21,25 +77,7 @@ export async function fetchLapReplay(sessionKey, drivers, lap, signal) {
     lap: String(lap),
   });
   const url = `/api/sessions/${encodeURIComponent(sessionKey)}/lap-replay?${params.toString()}`;
-  const res = await fetch(url, {
-    method: 'GET',
-    headers: { Accept: 'application/json' },
-    signal,
-  });
-
-  if (!res.ok) {
-    let detail = `HTTP ${res.status}`;
-    try {
-      const body = await res.json();
-      if (body?.detail) {
-        detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail);
-      }
-    } catch (_) {
-      // ignore parse failure
-    }
-    throw new Error(detail);
-  }
-  return res.json();
+  return _fetchJsonWithTimeoutRetry(url, { signal, timeoutMs: 15000, retries: 1 });
 }
 
 /**
@@ -53,25 +91,7 @@ export async function fetchLapIndex(sessionKey, drivers, signal) {
     drivers: drivers.join(','),
   });
   const url = `/api/sessions/${encodeURIComponent(sessionKey)}/lap-index?${params.toString()}`;
-  const res = await fetch(url, {
-    method: 'GET',
-    headers: { Accept: 'application/json' },
-    signal,
-  });
-
-  if (!res.ok) {
-    let detail = `HTTP ${res.status}`;
-    try {
-      const body = await res.json();
-      if (body?.detail) {
-        detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail);
-      }
-    } catch (_) {
-      // ignore parse failure
-    }
-    throw new Error(detail);
-  }
-  return res.json();
+  return _fetchJsonWithTimeoutRetry(url, { signal, timeoutMs: 15000, retries: 1 });
 }
 
 /**

@@ -407,7 +407,13 @@ export class SimViewController {
 
     this.replayMode = 'lap'; // 'lap' | 'fastest'
     this.syncMode = 'race'; // 'race' | 'ghost'
-    this.continuous = false; // default OFF so single-lap behaviour is unchanged
+    let savedCont = null;
+    try {
+      savedCont = window.localStorage?.getItem('pitwall_sim_continuous');
+    } catch (_) {
+      // ignore storage failure
+    }
+    this.continuous = savedCont === null ? true : savedCont === '1';
     this.selectedLap = 1;
     this.totalLaps = 1;
     this.cameraMode = 'both'; // 'both' | 'car1' | 'car2' | 'overview'
@@ -463,7 +469,15 @@ export class SimViewController {
       style.textContent = `
         #sim-workspace .sim-panel { background: #181818; border-color: #303030; }
         #sim-workspace .panel-header { flex-wrap: wrap; gap: 10px; }
-        #sim-workspace .sim-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        #sim-workspace .sim-controls { display: flex; align-items: flex-end; gap: 10px 14px; flex-wrap: wrap; }
+        #sim-workspace .sim-ctrl-group { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-right: 12px; border-right: 1px solid #303030; }
+        #sim-workspace .sim-ctrl-group:last-of-type { border-right: none; padding-right: 0; }
+        #sim-workspace .sim-ctrl-label { font-family: var(--font-mono); font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.06em; color: #9ca3af; margin-right: 2px; }
+        #sim-workspace .sim-theatre-trigger { border-color: #da291c; color: #f8fafc; margin-left: auto; }
+        @media (max-width: 720px) {
+          #sim-workspace .sim-ctrl-group { border-right: none; padding-right: 0; }
+          #sim-workspace .sim-theatre-trigger { margin-left: 0; }
+        }
         #sim-workspace .sim-seg-group { display: inline-flex; gap: 2px; background: #181818; border: 1px solid #303030; border-radius: 3px; padding: 2px; }
         #sim-workspace .sim-seg-btn { background: transparent; border: 1px solid transparent; color: #b0b0b0; border-radius: 2px; padding: 4px 8px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; cursor: pointer; }
         #sim-workspace .sim-seg-btn.active { background: #da291c; border-color: #da291c; color: #ffffff; }
@@ -507,35 +521,50 @@ export class SimViewController {
     const controlsEl = this.workspace.querySelector('.sim-controls');
     if (controlsEl) {
       controlsEl.innerHTML = `
-        <div class="sim-seg-group" role="group" aria-label="Replay Mode">
-          <button type="button" class="sim-seg-btn active" data-sim-mode="lap">Lap-by-Lap</button>
-          <button type="button" class="sim-seg-btn" data-sim-mode="fastest">Fastest Clean</button>
+        <div class="sim-ctrl-group" role="group" aria-label="Playback Controls">
+          <span class="sim-ctrl-label">Playback</span>
+          <button type="button" class="btn btn-primary btn-sm" id="sim-play-btn">Play</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="sim-reset-btn">Restart</button>
         </div>
-        <div class="sim-lap-wrap" id="sim-lap-wrap">
-          <button type="button" class="btn btn-ghost btn-sm" id="sim-lap-prev" aria-label="Previous Lap">◀</button>
-          <select class="sim-lap-select" id="sim-lap-select" aria-label="Select Lap"></select>
-          <button type="button" class="btn btn-ghost btn-sm" id="sim-lap-next" aria-label="Next Lap">▶</button>
+        <div class="sim-ctrl-group" role="group" aria-label="Replay Mode">
+          <span class="sim-ctrl-label">Mode</span>
+          <div class="sim-seg-group">
+            <button type="button" class="sim-seg-btn active" data-sim-mode="lap">Lap-by-Lap</button>
+            <button type="button" class="sim-seg-btn" data-sim-mode="fastest">Fastest Clean</button>
+          </div>
+          <div class="sim-lap-wrap" id="sim-lap-wrap">
+            <button type="button" class="btn btn-ghost btn-sm" id="sim-lap-prev" aria-label="Previous Lap">◀</button>
+            <select class="sim-lap-select" id="sim-lap-select" aria-label="Select Lap"></select>
+            <button type="button" class="btn btn-ghost btn-sm" id="sim-lap-next" aria-label="Next Lap">▶</button>
+          </div>
+          <button type="button" class="sim-seg-btn ${this.continuous ? 'active' : ''}" id="sim-continuous-btn" aria-pressed="${this.continuous ? 'true' : 'false'}" title="Auto-advance across laps to finish">Continuous</button>
         </div>
-        <button type="button" class="sim-seg-btn" id="sim-continuous-btn" aria-pressed="false" title="Auto-advance across laps to finish">Continuous</button>
-        <div class="sim-seg-group" role="group" aria-label="Sync Mode">
-          <button type="button" class="sim-seg-btn active" data-sim-sync="race">Race Clock</button>
-          <button type="button" class="sim-seg-btn" data-sim-sync="ghost">Ghost Start</button>
+        <div class="sim-ctrl-group" role="group" aria-label="Sync Mode">
+          <span class="sim-ctrl-label">Sync</span>
+          <div class="sim-seg-group">
+            <button type="button" class="sim-seg-btn active" data-sim-sync="race">Race Clock</button>
+            <button type="button" class="sim-seg-btn" data-sim-sync="ghost">Ghost Start</button>
+          </div>
         </div>
-        <div class="sim-cam-group" role="group" aria-label="Camera Mode" style="flex-wrap:wrap;">
-          <button type="button" class="btn btn-secondary btn-sm sim-cam-btn active" id="sim-cam-both" data-sim-cam="both">Follow Both</button>
-          <button type="button" class="btn btn-secondary btn-sm sim-cam-btn" id="sim-cam-car1" data-sim-cam="car1">Car 1</button>
-          <button type="button" class="btn btn-secondary btn-sm sim-cam-btn" id="sim-cam-car2" data-sim-cam="car2">Car 2</button>
-          <button type="button" class="btn btn-secondary btn-sm sim-cam-btn" id="sim-cam-overview" data-sim-cam="overview">Overview</button>
+        <div class="sim-ctrl-group" role="group" aria-label="Camera Mode">
+          <span class="sim-ctrl-label">Camera</span>
+          <div class="sim-cam-group" style="flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary btn-sm sim-cam-btn active" id="sim-cam-both" data-sim-cam="both">Follow Both</button>
+            <button type="button" class="btn btn-secondary btn-sm sim-cam-btn" id="sim-cam-car1" data-sim-cam="car1">Car 1</button>
+            <button type="button" class="btn btn-secondary btn-sm sim-cam-btn" id="sim-cam-car2" data-sim-cam="car2">Car 2</button>
+            <button type="button" class="btn btn-secondary btn-sm sim-cam-btn" id="sim-cam-overview" data-sim-cam="overview">Overview</button>
+          </div>
         </div>
-        <button type="button" class="btn btn-primary btn-sm" id="sim-play-btn">Play</button>
-        <div class="sim-speed-group" role="group" aria-label="Simulation Speed">
-          <button type="button" class="btn btn-secondary btn-sm sim-speed-btn active" data-sim-speed="1">1x</button>
-          <button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="4">4x</button>
-          <button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="8">8x</button>
-          <button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="16">16x</button>
+        <div class="sim-ctrl-group" role="group" aria-label="Simulation Speed">
+          <span class="sim-ctrl-label">Speed</span>
+          <div class="sim-speed-group">
+            <button type="button" class="btn btn-secondary btn-sm sim-speed-btn active" data-sim-speed="1">1x</button>
+            <button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="4">4x</button>
+            <button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="8">8x</button>
+            <button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="16">16x</button>
+          </div>
         </div>
-        <button type="button" class="btn btn-ghost btn-sm" id="sim-reset-btn">Restart</button>
-        <button type="button" class="btn btn-secondary btn-sm" id="sim-theatre-btn" title="Expand simulation to theatre mode">Theatre</button>
+        <button type="button" class="btn btn-secondary btn-sm sim-theatre-trigger" id="sim-theatre-btn" title="Expand simulation to theatre mode">Theatre</button>
       `;
     }
 
@@ -718,10 +747,11 @@ export class SimViewController {
     fillLight.position.set(-140, 180, -140);
     this.scene.add(fillLight);
 
-    // Ground plane well below track/runoff to prevent any Z-fighting
+    // Darker green outer ground well below track/runoff to prevent any Z-fighting
+    this.scene.background = new THREE.Color(0x0f1f19);
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(12000, 12000),
-      new THREE.MeshLambertMaterial({ color: 0x161b22 }),
+      new THREE.MeshLambertMaterial({ color: 0x0f1f19 }),
     );
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -0.35;
@@ -883,6 +913,11 @@ export class SimViewController {
     const next = Boolean(on) && this.replayMode === 'lap' && this._hasTwoDrivers();
     if (this.continuous === next) return;
     this.continuous = next;
+    try {
+      window.localStorage?.setItem('pitwall_sim_continuous', next ? '1' : '0');
+    } catch (_) {
+      // ignore storage failure
+    }
     this._syncContinuousButtons();
     if (this.continuous) {
       // Race Clock semantics default when entering Continuous mode
@@ -1198,6 +1233,14 @@ export class SimViewController {
       }
       this._applyTheatreState(false);
       this.theatreBtn?.focus();
+    }
+  }
+
+  prefetchActive() {
+    if (!this._hasTwoDrivers() || this.replayMode !== 'lap') return;
+    this._fetchOrGetLap(this.selectedLap).catch(() => {});
+    if (this.continuous && !this._lapTimeline) {
+      this._loadLapIndex();
     }
   }
 
@@ -1596,13 +1639,108 @@ export class SimViewController {
     this._trackGroup.add(leftEdge);
     this._trackGroup.add(rightEdge);
 
-    // Red/white kerbs
+    // Red/white kerbs (corners only)
     const kerbMesh = new THREE.Mesh(
       buildKerbGeometry(THREE, sampledPts, sampledTangents, TRACK_HALF_W),
       new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }),
     );
     kerbMesh.frustumCulled = false;
     this._trackGroup.add(kerbMesh);
+
+    // Procedural barrier strips along both edges of runoff corridor
+    const barrierMat = new THREE.MeshBasicMaterial({ color: 0xcbd5e1, side: THREE.DoubleSide });
+    for (const side of [-1, 1]) {
+      const bGeo = buildRibbonGeometry(THREE, sampledPts, sampledTangents, 0.24, 0.08, side * (RUNOFF_HALF_W + 0.35));
+      const bMesh = new THREE.Mesh(bGeo, barrierMat);
+      bMesh.frustumCulled = false;
+      this._trackGroup.add(bMesh);
+    }
+
+    // Corner-outside tyre-stack / marker posts (instanced)
+    const cornerPosts = [];
+    const nPts = sampledPts.length;
+    for (let i = 0; i < nPts; i += 4) {
+      const t0 = sampledTangents[(i - 4 + nPts) % nPts];
+      const t1 = sampledTangents[(i + 4) % nPts];
+      const crossY = t0.x * t1.z - t0.z * t1.x;
+      if (Math.abs(crossY) < 0.075) continue;
+      const outSide = crossY > 0 ? -1 : 1;
+      const p = sampledPts[i];
+      const tn = sampledTangents[i];
+      const nx = -tn.z * outSide;
+      const nz = tn.x * outSide;
+      cornerPosts.push({ x: p.x + nx * (RUNOFF_HALF_W - 0.8), z: p.z + nz * (RUNOFF_HALF_W - 0.8) });
+    }
+    if (cornerPosts.length > 0 && THREE.InstancedMesh) {
+      const postGeo = new THREE.BoxGeometry(1.1, 0.9, 1.1);
+      const postMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
+      const inst = new THREE.InstancedMesh(postGeo, postMat, cornerPosts.length);
+      const dummy = new THREE.Object3D();
+      cornerPosts.forEach((cp, idx) => {
+        dummy.position.set(cp.x, 0.45, cp.z);
+        dummy.updateMatrix();
+        inst.setMatrixAt(idx, dummy.matrix);
+      });
+      inst.instanceMatrix.needsUpdate = true;
+      inst.frustumCulled = false;
+      this._trackGroup.add(inst);
+    }
+
+    // Simple floodlight poles spaced evenly outside barriers (no dynamic shadows)
+    const poleCount = Math.min(18, Math.max(8, Math.floor(nPts / 40)));
+    const poleStep = Math.max(1, Math.floor(nPts / poleCount));
+    const poleGeo = new THREE.CylinderGeometry(0.22, 0.34, 16, 6);
+    const poleMat = new THREE.MeshLambertMaterial({ color: 0x475569 });
+    const headGeo = new THREE.BoxGeometry(2.6, 0.7, 1.2);
+    const headMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+    for (let i = 0; i < nPts; i += poleStep) {
+      const p = sampledPts[i];
+      const tn = sampledTangents[i];
+      const nx = -tn.z;
+      const nz = tn.x;
+      const px = p.x + nx * (RUNOFF_HALF_W + 4.0);
+      const pz = p.z + nz * (RUNOFF_HALF_W + 4.0);
+      const pole = new THREE.Mesh(poleGeo, poleMat);
+      pole.position.set(px, 8, pz);
+      this._trackGroup.add(pole);
+      const head = new THREE.Mesh(headGeo, headMat);
+      head.position.set(px, 16.2, pz);
+      head.lookAt(p.x, 0, p.z);
+      this._trackGroup.add(head);
+    }
+
+    // Grandstand blocks at up to 3 longest straight segments (collision-checked)
+    const standCandidates = [Math.floor(nPts * 0.02), Math.floor(nPts * 0.34), Math.floor(nPts * 0.72)];
+    const standBaseMat = new THREE.MeshLambertMaterial({ color: 0x1e242c });
+    const standRoofMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8 });
+    const minClearSq = (RUNOFF_HALF_W + 14) ** 2;
+    for (const idx of standCandidates) {
+      const p = sampledPts[idx % nPts];
+      const tn = sampledTangents[idx % nPts];
+      const nx = -tn.z;
+      const nz = tn.x;
+      const gx = p.x + nx * (RUNOFF_HALF_W + 20);
+      const gz = p.z + nz * (RUNOFF_HALF_W + 20);
+      let clear = true;
+      for (let j = 0; j < nPts; j += 6) {
+        const dx = sampledPts[j].x - gx;
+        const dz = sampledPts[j].z - gz;
+        if (dx * dx + dz * dz < minClearSq) {
+          clear = false;
+          break;
+        }
+      }
+      if (!clear) continue;
+      const g = new THREE.Group();
+      g.position.set(gx, 0, gz);
+      g.lookAt(p.x, 0, p.z);
+      const body = new THREE.Mesh(new THREE.BoxGeometry(58, 9, 14), standBaseMat);
+      body.position.y = 4.5;
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(60, 1.4, 16), standRoofMat);
+      roof.position.y = 9.7;
+      g.add(body, roof);
+      this._trackGroup.add(g);
+    }
 
     // Start / Finish chequered line
     this._trackGroup.add(buildStartFinishMesh(THREE, sampledPts[0], sampledTangents[0], TRACK_HALF_W));
@@ -1807,7 +1945,7 @@ export class SimViewController {
       gapVal = computeDistanceGapSec(d1, d2, s1, s2, offsets, clampedElapsed);
     }
 
-    const gapText = Number.isFinite(gapVal) ? `+${gapVal.toFixed(3)}s` : '—';
+    const gapText = Number.isFinite(gapVal) ? `+${gapVal.toFixed(3)}s` : '+0.000s';
     odometerUpdate(this.gapReadout, gapText, { animate: false });
     if (this.thLapEl && this._session) {
       const lapNum = this.replayMode === 'lap' ? this._session.lap : (d1.lapNumber || '—');
