@@ -15,12 +15,12 @@ import {
 
 const WORLD_SPAN = 1400;
 const TRACK_HALF_W = 4.6;
-const RUNOFF_HALF_W = 9.2;
+const RUNOFF_HALF_W = 15.5;
 const CURVE_SAMPLES = 720;
 const CAM_FOV = 48;
-const MAX_BOTH_FRAME_SPAN = 250;
-const TRAIL_WINDOW_SEC = 6.5;
-const TRAIL_SEGMENTS = 64;
+const MAX_BOTH_FRAME_SPAN = 340;
+const TRAIL_WINDOW_SEC = 7.5;
+const TRAIL_SEGMENTS = 72;
 
 function formatLapTime(sec) {
   if (!Number.isFinite(sec) || sec <= 0) return '—';
@@ -226,7 +226,7 @@ function buildKerbGeometry(THREE, points, tangents, halfWidth) {
   const posList = [];
   const colList = [];
   const idxList = [];
-  const kerbWidth = 0.55;
+  const kerbWidth = 0.42;
   const subStripes = 4;
 
   let vCount = 0;
@@ -236,7 +236,7 @@ function buildKerbGeometry(THREE, points, tangents, halfWidth) {
     const t0 = tangents[iPrev];
     const t1 = tangents[iNext];
     const crossY = t0.x * t1.z - t0.z * t1.x;
-    if (Math.abs(crossY) < 0.04) continue;
+    if (Math.abs(crossY) < 0.075) continue;
 
     const side = crossY > 0 ? 1 : -1;
     const p0 = points[i];
@@ -475,6 +475,7 @@ export class SimViewController {
           <button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="16">16x</button>
         </div>
         <button type="button" class="btn btn-ghost btn-sm" id="sim-reset-btn">Restart</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="sim-theatre-btn" title="Expand simulation to theatre mode">Theatre</button>
       `;
     }
 
@@ -519,6 +520,55 @@ export class SimViewController {
     }
     this.scrubberEl = document.getElementById('sim-scrubber');
     this.scrubberTimeEl = document.getElementById('sim-scrubber-time');
+    this.theatreBtn = document.getElementById('sim-theatre-btn');
+
+    if (this.canvasWrap && !document.getElementById('sim-theatre-hud')) {
+      const hud = document.createElement('div');
+      hud.id = 'sim-theatre-hud';
+      hud.className = 'sim-theatre-hud hidden';
+      hud.innerHTML = `
+        <div class="sim-theatre-left">
+          <span class="sim-theatre-lap" id="sim-theatre-lap">LAP —</span>
+          <span class="sim-theatre-drivers" id="sim-theatre-drivers">— vs —</span>
+          <span class="sim-theatre-gap" id="sim-theatre-gap">+0.000s</span>
+        </div>
+        <div class="sim-theatre-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="sim-th-play">Play</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="sim-th-speed">1x</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="sim-th-sync">Race Clock</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="sim-th-exit" aria-label="Exit theatre mode">Exit</button>
+        </div>
+      `;
+      this.canvasWrap.appendChild(hud);
+      const thStyle = document.createElement('style');
+      thStyle.textContent = `
+        #sim-canvas-wrap.is-theatre, #sim-canvas-wrap:fullscreen {
+          position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 9999;
+          border-radius: 0; margin: 0; max-width: none; max-height: none;
+        }
+        .sim-theatre-hud {
+          position: absolute; top: 12px; left: 12px; right: 12px; z-index: 25;
+          display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+          padding: 8px 12px; border-radius: 8px;
+          background: rgba(24, 24, 24, 0.88); border: 1px solid #303030; color: #fff;
+          backdrop-filter: blur(6px);
+        }
+        .sim-theatre-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-family: var(--font-mono); font-size: 12px; }
+        .sim-theatre-lap { font-weight: 800; color: #da291c; }
+        .sim-theatre-gap { font-weight: 700; color: #22d3ee; }
+        .sim-theatre-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      `;
+      this.workspace.appendChild(thStyle);
+    }
+    this.theatreHudEl = document.getElementById('sim-theatre-hud');
+    this.thLapEl = document.getElementById('sim-theatre-lap');
+    this.thDriversEl = document.getElementById('sim-theatre-drivers');
+    this.thGapEl = document.getElementById('sim-theatre-gap');
+    this.thPlayBtn = document.getElementById('sim-th-play');
+    this.thSpeedBtn = document.getElementById('sim-th-speed');
+    this.thSyncBtn = document.getElementById('sim-th-sync');
+    this.thExitBtn = document.getElementById('sim-th-exit');
+    this.isTheatre = false;
 
     // Off-screen indicators inside canvasWrap
     if (this.canvasWrap && !document.getElementById('sim-offscreen-1')) {
@@ -578,12 +628,13 @@ export class SimViewController {
     this.renderer.shadowMap.enabled = false;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x121316);
+    this.scene.background = new THREE.Color(0x161b22);
     this.scene.fog = null;
 
     this.camera = new THREE.PerspectiveCamera(CAM_FOV, 16 / 9, 2.0, 4500);
     this._camLookTarget = new THREE.Vector3();
     this._camDirSmooth = new THREE.Vector3(0, 0, 1);
+    this._camDistSmooth = 64;
 
     this.scene.add(new THREE.HemisphereLight(0xe2e8f0, 0x18181b, 0.85));
     const keyLight = new THREE.DirectionalLight(0xffffff, 0.9);
@@ -596,7 +647,7 @@ export class SimViewController {
     // Ground plane well below track/runoff to prevent any Z-fighting
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(12000, 12000),
-      new THREE.MeshLambertMaterial({ color: 0x121316 }),
+      new THREE.MeshLambertMaterial({ color: 0x161b22 }),
     );
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -0.35;
@@ -648,6 +699,34 @@ export class SimViewController {
       const maxTime = this._getSimDuration();
       this.elapsedSec = frac * maxTime;
       this.draw(0);
+    });
+
+    this.theatreBtn?.addEventListener('click', () => this.toggleTheatreMode());
+    this.thExitBtn?.addEventListener('click', () => this.toggleTheatreMode(false));
+    this.thPlayBtn?.addEventListener('click', () => {
+      if (this.playing) this.pause();
+      else this.play();
+    });
+    this.thSpeedBtn?.addEventListener('click', () => {
+      const order = [1, 4, 8, 16];
+      const next = order[(order.indexOf(this.speed) + 1) % order.length];
+      this.setSpeed(next);
+      if (this.thSpeedBtn) this.thSpeedBtn.textContent = `${next}x`;
+    });
+    this.thSyncBtn?.addEventListener('click', () => {
+      const next = this.syncMode === 'race' ? 'ghost' : 'race';
+      this.setSyncMode(next);
+      if (this.thSyncBtn) this.thSyncBtn.textContent = next === 'race' ? 'Race Clock' : 'Ghost Start';
+    });
+    document.addEventListener('fullscreenchange', () => {
+      if (!document.fullscreenElement && this.isTheatre) {
+        this._applyTheatreState(false);
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this.isTheatre) {
+        this.toggleTheatreMode(false);
+      }
     });
 
     document.addEventListener('visibilitychange', () => {
@@ -790,6 +869,39 @@ export class SimViewController {
     }
     this._updateLapDropdown();
     this._refreshSessionData();
+  }
+
+  _applyTheatreState(on) {
+    this.isTheatre = Boolean(on);
+    this.canvasWrap?.classList.toggle('is-theatre', this.isTheatre);
+    this.theatreHudEl?.classList.toggle('hidden', !this.isTheatre);
+    if (this.theatreBtn) this.theatreBtn.setAttribute('aria-pressed', this.isTheatre ? 'true' : 'false');
+    window.requestAnimationFrame(() => this.draw());
+  }
+
+  async toggleTheatreMode(force) {
+    const next = typeof force === 'boolean' ? force : !this.isTheatre;
+    if (next) {
+      this._applyTheatreState(true);
+      try {
+        if (this.canvasWrap?.requestFullscreen && !document.fullscreenElement) {
+          await this.canvasWrap.requestFullscreen();
+        }
+      } catch (_) {
+        // CSS .is-theatre fallback remains active
+      }
+      this.thExitBtn?.focus();
+    } else {
+      try {
+        if (document.fullscreenElement && document.exitFullscreen) {
+          await document.exitFullscreen();
+        }
+      } catch (_) {
+        // ignore
+      }
+      this._applyTheatreState(false);
+      this.theatreBtn?.focus();
+    }
   }
 
   onViewActivated() {
@@ -1082,7 +1194,7 @@ export class SimViewController {
     const runoffGeo = buildRibbonGeometry(THREE, sampledPts, sampledTangents, RUNOFF_HALF_W, -0.04);
     const runoffMesh = new THREE.Mesh(
       runoffGeo,
-      new THREE.MeshLambertMaterial({ color: 0x1c1e24, side: THREE.DoubleSide }),
+      new THREE.MeshLambertMaterial({ color: 0x124642, side: THREE.DoubleSide }),
     );
     runoffMesh.frustumCulled = false;
     this._trackGroup.add(runoffMesh);
@@ -1267,6 +1379,16 @@ export class SimViewController {
       gapVal = Math.abs(f1 - f2) * Math.max(d1.lapTime || 0, d2.lapTime || 0);
     }
     odometerUpdate(this.gapReadout, `+${gapVal.toFixed(3)}s`, { animate: false });
+    if (this.thLapEl && this._session) {
+      const lapNum = this.replayMode === 'lap' ? this._session.lap : (d1.lapNumber || '—');
+      const tot = this._session.totalLaps || '—';
+      this.thLapEl.textContent = `LAP ${lapNum}/${tot}`;
+    }
+    if (this.thDriversEl) this.thDriversEl.textContent = `${d1.code} vs ${d2.code}`;
+    if (this.thGapEl) this.thGapEl.textContent = `+${gapVal.toFixed(3)}s`;
+    if (this.thPlayBtn) this.thPlayBtn.textContent = this.playing ? 'Pause' : (this.elapsedSec >= maxTime ? 'Replay' : 'Play');
+    if (this.thSpeedBtn) this.thSpeedBtn.textContent = `${this.speed}x`;
+    if (this.thSyncBtn) this.thSyncBtn.textContent = this.syncMode === 'race' ? 'Race Clock' : 'Ghost Start';
 
     if (this.scrubberEl) {
       this.scrubberEl.value = String(Math.round((this.elapsedSec / Math.max(1e-3, maxTime)) * 1000));
@@ -1318,6 +1440,7 @@ export class SimViewController {
         }
       }
     });
+    return gapVal;
   }
 
   _updateTagsAndOffscreen(poses, drivers, width, height, gapSec) {
@@ -1342,8 +1465,11 @@ export class SimViewController {
         offEl?.classList.add('hidden');
         if (tagEl) {
           tagEl.classList.remove('hidden');
-          tagEl.style.left = `${Math.max(28, Math.min(width - 28, sx))}px`;
-          tagEl.style.top = `${Math.max(24, Math.min(height - 8, sy))}px`;
+          const yNudge = i === 1 ? -10 : -26;
+          tagEl.style.fontSize = '9.5px';
+          tagEl.style.padding = '1px 5px';
+          tagEl.style.left = `${Math.max(32, Math.min(width - 32, sx + 22))}px`;
+          tagEl.style.top = `${Math.max(18, Math.min(height - 10, sy + yNudge))}px`;
         }
       } else {
         tagEl?.classList.add('hidden');
@@ -1385,7 +1511,7 @@ export class SimViewController {
     const s1 = sampleDriverAtTime(d1.samples, t1);
     const s2 = sampleDriverAtTime(d2.samples, t2);
 
-    this._updateReadouts(d1, d2, s1, s2, t1, t2, maxTime);
+    const gapVal = this._updateReadouts(d1, d2, s1, s2, t1, t2, maxTime);
 
     if (!this._webglReady || !this.canvasWrap || !this.renderer) return;
     const rect = this.canvasWrap.getBoundingClientRect();
@@ -1506,9 +1632,10 @@ export class SimViewController {
     this.camera.lookAt(this._camLookTarget);
 
     // Readable car scale proportional to camera distance
-    const carScale = this.cameraMode === 'overview'
+    const rawScale = this.cameraMode === 'overview'
       ? Math.max(3.5, camDist * 0.008)
-      : Math.max(1.85, Math.min(4.2, 1.85 + (camDist - 42) * 0.012));
+      : Math.max(2.2, Math.min(4.6, 2.2 + (camDist - 40) * 0.014));
+    const carScale = this.isTheatre ? Math.min(rawScale, 2.35) : rawScale;
 
     for (let i = 0; i < 2; i += 1) {
       const mesh = this._carMeshes[i];
@@ -1525,7 +1652,6 @@ export class SimViewController {
     }
 
     this.renderer.render(this.scene, this.camera);
-    const gapSec = Math.abs(t1 - t2);
-    this._updateTagsAndOffscreen(poses, [d1, d2], width, height, gapSec);
+    this._updateTagsAndOffscreen(poses, [d1, d2], width, height, gapVal);
   }
 }
