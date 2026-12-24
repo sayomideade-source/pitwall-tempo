@@ -131,7 +131,7 @@ def get_race_control_lap_flags(
             continue
         ev_lap = ev.get("lap_number")
         lap_match = (ev_lap is not None and int(ev_lap) == lap_number) or (
-            f"LAP {lap_number}" in msg
+            ev_lap is None and bool(re.search(rf"\bLAP\s+{lap_number}\b", msg))
         )
         if not lap_match:
             continue

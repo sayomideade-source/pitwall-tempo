@@ -43,6 +43,38 @@ export async function fetchLapReplay(sessionKey, drivers, lap, signal) {
 }
 
 /**
+ * Fetch lap index metadata for Continuous playback across all laps.
+ * @param {number|string} sessionKey
+ * @param {number[]} drivers - Two driver numbers
+ * @param {AbortSignal} [signal]
+ */
+export async function fetchLapIndex(sessionKey, drivers, signal) {
+  const params = new URLSearchParams({
+    drivers: drivers.join(','),
+  });
+  const url = `/api/sessions/${encodeURIComponent(sessionKey)}/lap-index?${params.toString()}`;
+  const res = await fetch(url, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal,
+  });
+
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const body = await res.json();
+      if (body?.detail) {
+        detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail);
+      }
+    } catch (_) {
+      // ignore parse failure
+    }
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+/**
  * Normalize a driver entry from GET /api/sessions/{session_key}/lap-replay.
  */
 function normalizeReplayDriver(raw, index) {
@@ -172,45 +204,74 @@ export function buildFastestCleanSession(telemetry, analysis) {
  * each driver is when the trailing car crosses the start line of `lap`.
  * Returns { offsets: [0, 0], rawGapSec: 0, supported: false } if cumulative data is unavailable.
  */
-export function computeRaceClockOffsets(analysis, driverNums, lap) {
-  const sessionType = String(analysis?.session_type || analysis?.session_name || '').toLowerCase();
+export function computeRaceClockOffsets(analysis, driverNums, lap, lapTimeline = null) {
+  const sessionType = String(analysis?.session_type || analysis?.session_name || lapTimeline?.sessionType || '').toLowerCase();
   if (sessionType && sessionType !== 'race' && !sessionType.includes('sprint')) {
     return { offsets: [0, 0], rawGapSec: 0, supported: false };
   }
-  const allLaps = Array.isArray(analysis?.laps) ? analysis.laps : [];
-  if (!allLaps.length || !Array.isArray(driverNums) || driverNums.length < 2 || lap <= 1) {
+  if (!Array.isArray(driverNums) || driverNums.length < 2 || lap <= 1) {
     return { offsets: [0, 0], rawGapSec: 0, supported: lap <= 1 };
   }
 
-  const cumTimes = [0, 0];
-  for (let i = 0; i < 2; i += 1) {
-    const num = Number(driverNums[i]);
-    const prevLaps = allLaps.filter(
-      (l) => Number(l.driver_number) === num && Number(l.lap_number) >= 1 && Number(l.lap_number) < lap,
-    );
-    if (prevLaps.length === 0) {
-      return { offsets: [0, 0], rawGapSec: 0, supported: false };
-    }
-    let sum = 0;
-    for (const l of prevLaps) {
-      const dur = Number(l.lap_duration);
-      if (!Number.isFinite(dur) || dur <= 0) {
-        return { offsets: [0, 0], rawGapSec: 0, supported: false };
+  const allLaps = Array.isArray(analysis?.laps) ? analysis.laps : [];
+  if (allLaps.length > 0) {
+    const cumTimes = [0, 0];
+    let ok = true;
+    for (let i = 0; i < 2; i += 1) {
+      const num = Number(driverNums[i]);
+      const prevLaps = allLaps.filter(
+        (l) => Number(l.driver_number) === num && Number(l.lap_number) >= 1 && Number(l.lap_number) < lap,
+      );
+      if (prevLaps.length === 0) {
+        ok = false;
+        break;
       }
-      sum += dur;
+      let sum = 0;
+      for (const l of prevLaps) {
+        const dur = Number(l.lap_duration);
+        if (!Number.isFinite(dur) || dur <= 0) {
+          ok = false;
+          break;
+        }
+        sum += dur;
+      }
+      if (!ok) break;
+      cumTimes[i] = sum;
     }
-    cumTimes[i] = sum;
+    if (ok) {
+      const maxCum = Math.max(cumTimes[0], cumTimes[1]);
+      return {
+        offsets: [Math.max(0, maxCum - cumTimes[0]), Math.max(0, maxCum - cumTimes[1])],
+        rawGapSec: Math.abs(cumTimes[0] - cumTimes[1]),
+        supported: true,
+      };
+    }
   }
 
-  // Smaller cumulative time = further ahead in the race.
-  const maxCum = Math.max(cumTimes[0], cumTimes[1]);
-  const lead0 = Math.max(0, maxCum - cumTimes[0]);
-  const lead1 = Math.max(0, maxCum - cumTimes[1]);
-  return {
-    offsets: [lead0, lead1],
-    rawGapSec: Math.abs(cumTimes[0] - cumTimes[1]),
-    supported: true,
-  };
+  // Fallback to lap-index timeline if analysis.laps is unavailable/incomplete
+  if (lapTimeline?.entries?.length) {
+    const cumTimes = [0, 0];
+    for (const entry of lapTimeline.entries) {
+      if (entry.lap >= lap) break;
+      for (let i = 0; i < 2; i += 1) {
+        const num = Number(driverNums[i]);
+        const drv = entry.drivers?.find((d) => Number(d.number) === num);
+        const lt = Number(drv?.lap_time);
+        if (!drv || drv.missing || !Number.isFinite(lt) || lt <= 0) {
+          return { offsets: [0, 0], rawGapSec: 0, supported: false };
+        }
+        cumTimes[i] += lt;
+      }
+    }
+    const maxCum = Math.max(cumTimes[0], cumTimes[1]);
+    return {
+      offsets: [Math.max(0, maxCum - cumTimes[0]), Math.max(0, maxCum - cumTimes[1])],
+      rawGapSec: Math.abs(cumTimes[0] - cumTimes[1]),
+      supported: true,
+    };
+  }
+
+  return { offsets: [0, 0], rawGapSec: 0, supported: false };
 }
 
 const _distCache = new WeakMap();
@@ -286,5 +347,87 @@ export function sampleDriverAtTime(samples, tSec) {
     drs: f < 0.5 ? a.drs : b.drs,
     progress,
     distProgress,
+  };
+}
+
+/**
+ * Invert cumulative arc-length fraction `distFrac` in [0, 1] back to sample time (seconds).
+ * Continuous, monotonic O(log N) lookup using the cached _getCumDistFracs table.
+ */
+export function timeAtDistProgress(samples, distFrac) {
+  if (!Array.isArray(samples) || samples.length === 0) return 0;
+  if (samples.length === 1 || distFrac <= 0) return samples[0].t;
+  const lastIdx = samples.length - 1;
+  if (distFrac >= 1) return samples[lastIdx].t;
+
+  const fracs = _getCumDistFracs(samples);
+  let lo = 0;
+  let hi = lastIdx;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (fracs[mid] <= distFrac) lo = mid;
+    else hi = mid;
+  }
+
+  const span = fracs[hi] - fracs[lo];
+  const f = span > 1e-9 ? Math.max(0, Math.min(1, (distFrac - fracs[lo]) / span)) : 0;
+  return samples[lo].t + (samples[hi].t - samples[lo].t) * f;
+}
+
+/**
+ * Compute continuous, distance-derived time gap (in seconds) between two drivers.
+ * Works identically for Lap 1, Lap N, Race Clock, Ghost Start, and Fastest Clean.
+ * Returns null if either driver has no valid telemetry sample.
+ */
+export function computeDistanceGapSec(d1, d2, s1, s2, offsets, elapsed) {
+  if (!s1 || !s2 || !d1?.samples?.length || !d2?.samples?.length) return null;
+  const p1 = Number.isFinite(s1.distProgress) ? s1.distProgress : (s1.progress ?? 0);
+  const p2 = Number.isFinite(s2.distProgress) ? s2.distProgress : (s2.progress ?? 0);
+  const off1 = Array.isArray(offsets) && Number.isFinite(offsets[0]) ? offsets[0] : 0;
+  const off2 = Array.isArray(offsets) && Number.isFinite(offsets[1]) ? offsets[1] : 0;
+
+  if (p1 >= p2) {
+    const t1AtP2 = timeAtDistProgress(d1.samples, p2);
+    return Math.max(0, off1 + elapsed - t1AtP2);
+  }
+  const t2AtP1 = timeAtDistProgress(d2.samples, p1);
+  return Math.max(0, off2 + elapsed - t2AtP1);
+}
+
+/**
+ * Build cumulative timeline entries from GET /api/sessions/{key}/lap-index.
+ * Returns { totalLaps, sessionType, totalDuration, entries: [{ lap, duration, cumStart, cumEnd, flags, drivers }] }.
+ */
+export function buildLapIndexTimeline(apiIndex) {
+  const rawLaps = Array.isArray(apiIndex?.laps) ? [...apiIndex.laps] : [];
+  rawLaps.sort((a, b) => Number(a.lap) - Number(b.lap));
+  let cum = 0;
+  const entries = rawLaps.map((item) => {
+    const lap = Number(item.lap) || 1;
+    const rawDur = Number(item.duration_s);
+    const duration = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 0;
+    const cumStart = cum;
+    cum += duration;
+    return {
+      lap,
+      duration,
+      cumStart,
+      cumEnd: cum,
+      flags: {
+        pit: Boolean(item?.flags?.pit),
+        safety_car: Boolean(item?.flags?.safety_car),
+        vsc: Boolean(item?.flags?.vsc),
+        deleted: Boolean(item?.flags?.deleted),
+        missing_telemetry: Boolean(item?.flags?.missing_telemetry),
+      },
+      drivers: Array.isArray(item?.drivers) ? item.drivers : [],
+    };
+  });
+
+  return {
+    totalLaps: Number(apiIndex?.total_laps) || entries.length || 1,
+    sessionType: apiIndex?.session_type || 'Race',
+    totalDuration: Math.max(1, cum),
+    entries,
   };
 }

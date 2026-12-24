@@ -94,9 +94,14 @@
 .subtable-note { margin: -2px 0 8px; font-size: 11px; color: var(--text-muted); line-height: 1.4; }
 .breakdown-header { font-size: 10.5px; color: var(--text-muted); margin-bottom: 5px; padding-bottom: 4px; border-bottom: 1px solid var(--border-subtle); }
 .cleaning-audit-list { margin-top: 7px; padding-top: 7px; border-top: 1px dashed var(--border-subtle); display: flex; flex-direction: column; gap: 3px; max-height: 130px; overflow-y: auto; font-family: var(--font-mono); font-size: 10px; color: var(--text-secondary); }
-.provenance-footer { margin-top: 4px; padding: 10px 14px; border-radius: 8px; background: var(--bg-surface); border: 1px solid var(--border-subtle); font-size: 11px; color: var(--text-muted); line-height: 1.45; }
+.provenance-footer { margin-top: 4px; padding: 10px 14px; border-radius: 8px; background: var(--bg-surface); border: 1px solid var(--border-subtle); font-size: 11px; color: var(--text-muted); line-height: 1.45; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 16px; }
 .provenance-footer a { color: var(--accent-cyan); text-decoration: none; }
 .provenance-footer a:hover { text-decoration: underline; }
+.footer-credit { white-space: nowrap; font-size: 11px; color: var(--text-muted); }
+.footer-credit a { color: var(--text-secondary); font-weight: 600; }
+.footer-credit a:hover { color: var(--text-primary); }
+.sim-explainer { margin: 4px 0 0; font-size: 11.5px; color: var(--text-secondary); line-height: 1.4; }
+.track-dominance-gloss { margin: 6px 0 2px; text-align: center; }
 @media (max-width: 720px) {
   .chart-pace, .chart-trace { height: 270px; }
   .chart-deg { height: 310px; }

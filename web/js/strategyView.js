@@ -375,8 +375,19 @@ function renderEasyWorkspace(els, analysis, fuelCorrectionEnabled, fuelEffect) {
   }
 
   if (!analysis) {
-    els.easyHeadline.textContent = 'Select at least one driver to see session pace and telemetry.';
-    if (els.easySamplePill) { els.easySamplePill.textContent = 'Awaiting Drivers'; els.easySamplePill.className = 'confidence-pill conf-med'; }
+    const hasDrivers = store.state.selectedDrivers.length > 0;
+    els.easyHeadline.textContent = hasDrivers
+      ? 'Loading or awaiting session analysis for selected drivers.'
+      : 'Select at least one driver in the left panel to see session pace and telemetry.';
+    if (els.easyCaveat) {
+      els.easyCaveat.textContent = hasDrivers
+        ? 'Fetching clean-lap pace, stint trends, and telemetry.'
+        : 'Choose 1 driver for a solo pace & telemetry breakdown, or 2 drivers for a head-to-head comparison.';
+    }
+    if (els.easySamplePill) {
+      els.easySamplePill.textContent = hasDrivers ? 'Awaiting Data' : 'No Drivers Selected';
+      els.easySamplePill.className = 'confidence-pill conf-med';
+    }
     odometerUpdate(els.easyMetricPace, '—', { animate: false });
     odometerUpdate(els.easyMetricLaps, '—', { animate: false });
     if (els.easyMetricBasis) els.easyMetricBasis.textContent = '—';
@@ -487,14 +498,24 @@ export function renderStrategyWorkspace({ els, strategyCharts, getDriversMap, re
   if (els.pitLossBadge) els.pitLossBadge.textContent = `Pit Loss: ${Number(pitLoss).toFixed(1)}s`;
 
   if (!analysis) {
+    const hasDrivers = store.state.selectedDrivers.length > 0;
     renderEasyWorkspace(els, null, fuelCorrectionEnabled, fuelEffect);
-    if (els.readoutHeadline) els.readoutHeadline.textContent = 'Select at least one driver to generate a race readout.';
-    if (els.readoutDetail) els.readoutDetail.textContent = 'Use the Drivers panel to compare pace, tyre wear, and distance-aligned telemetry.';
-    if (els.readoutConfidencePill) { els.readoutConfidencePill.textContent = 'Awaiting Drivers'; els.readoutConfidencePill.className = 'confidence-pill conf-med'; }
+    if (els.readoutHeadline) {
+      els.readoutHeadline.textContent = hasDrivers
+        ? 'Awaiting session readout for selected drivers.'
+        : 'Select at least one driver to generate a session readout.';
+    }
+    if (els.readoutDetail) {
+      els.readoutDetail.textContent = 'Use the Drivers panel on the left to compare pace, tyre wear, and distance-aligned telemetry.';
+    }
+    if (els.readoutConfidencePill) {
+      els.readoutConfidencePill.textContent = hasDrivers ? 'Awaiting Data' : 'No Drivers Selected';
+      els.readoutConfidencePill.className = 'confidence-pill conf-med';
+    }
     els.cleaningBadgeText.textContent = '0 / 0 clean laps kept';
     els.cleaningBreakdown.innerHTML = '<div class="muted-text">Select at least one driver.</div>';
     els.degradationTbody.innerHTML = '<tr><td colspan="9" class="empty-cell">Select drivers to model stint degradation.</td></tr>';
-    els.idealLapsTbody.innerHTML = '<tr><td colspan="7" class="empty-cell">Select drivers to compute sector ideals.</td></tr>';
+    els.idealLapsTbody.innerHTML = '<tr><td colspan="8" class="empty-cell">Select drivers to compute sector ideals.</td></tr>';
     els.pitCrossoverTbody.innerHTML = '<tr><td colspan="8" class="empty-cell">Select drivers to estimate pit crossovers.</td></tr>';
     if (els.kpiCleanLaps) els.kpiCleanLaps.textContent = '—';
     if (els.kpiFuelModel) els.kpiFuelModel.textContent = '—';

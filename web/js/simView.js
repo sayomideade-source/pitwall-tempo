@@ -7,9 +7,12 @@ import { store, getCompoundMeta } from './state.js';
 import { odometerUpdate } from './microInteractions.js';
 import {
   fetchLapReplay,
+  fetchLapIndex,
   buildLapReplaySession,
   buildFastestCleanSession,
+  buildLapIndexTimeline,
   computeRaceClockOffsets,
+  computeDistanceGapSec,
   sampleDriverAtTime,
 } from './simReplay.js';
 
@@ -18,7 +21,8 @@ const TRACK_HALF_W = 4.6;
 const RUNOFF_HALF_W = 15.5;
 const CURVE_SAMPLES = 720;
 const CAM_FOV = 48;
-const MAX_BOTH_FRAME_SPAN = 340;
+const MAX_BOTH_FRAME_SPAN = 460;
+const MAX_LAP_CACHE_SIZE = 8;
 const TRAIL_WINDOW_SEC = 7.5;
 const TRAIL_SEGMENTS = 72;
 
@@ -36,73 +40,115 @@ function formatClock(sec) {
   return `${m}:${s}`;
 }
 
+let _contactShadowTex = null;
+function getContactShadowTexture(THREE) {
+  if (_contactShadowTex) return _contactShadowTex;
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const g = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
+    g.addColorStop(0, 'rgba(0, 0, 0, 0.85)');
+    g.addColorStop(0.55, 'rgba(0, 0, 0, 0.45)');
+    g.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+  }
+  _contactShadowTex = new THREE.CanvasTexture(canvas);
+  return _contactShadowTex;
+}
+
 function createF1CarMesh(THREE, hexColor, isSecondCar) {
   const group = new THREE.Group();
 
+  // True team colours without emissive/specular washout
   const bodyMat = new THREE.MeshPhongMaterial({
     color: hexColor,
-    emissive: hexColor,
-    emissiveIntensity: 0.18,
-    shininess: 46,
-    specular: 0x444444,
+    shininess: 18,
+    specular: 0x111111,
   });
   const carbonMat = new THREE.MeshPhongMaterial({
-    color: 0x121418,
-    shininess: 22,
-    specular: 0x222222,
+    color: 0x16181e,
+    emissive: 0x050608,
+    emissiveIntensity: 0.22,
+    shininess: 26,
+    specular: 0x242830,
   });
-  const tyreMat = new THREE.MeshLambertMaterial({ color: 0x090a0d });
-  const rimMat = new THREE.MeshPhongMaterial({ color: 0xd1d5db, shininess: 60 });
+  const cockpitMat = new THREE.MeshBasicMaterial({ color: 0x07080b });
+  const outlineMat = new THREE.MeshBasicMaterial({
+    color: 0x040507,
+    side: THREE.BackSide,
+  });
+  const tyreMat = new THREE.MeshPhongMaterial({
+    color: 0x090a0d,
+    shininess: 14,
+    specular: 0x1a1d24,
+  });
+  const rimMat = new THREE.MeshPhongMaterial({
+    color: 0xe2e8f0,
+    emissive: 0x475569,
+    emissiveIntensity: 0.12,
+    shininess: 70,
+  });
   const helmetMat = new THREE.MeshPhongMaterial({
     color: 0xf8fafc,
     emissive: 0x94a3b8,
-    emissiveIntensity: 0.15,
+    emissiveIntensity: 0.18,
   });
   const tCamMat = new THREE.MeshBasicMaterial({
     color: isSecondCar ? 0xfacc15 : 0x18181b,
   });
   const rainLightMat = new THREE.MeshBasicMaterial({ color: 0xff1e1e });
 
-  const add = (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0) => {
+  const add = (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0, withOutline = false) => {
     const m = new THREE.Mesh(geo, mat);
     m.position.set(x, y, z);
     if (rx || ry || rz) m.rotation.set(rx, ry, rz);
     group.add(m);
+    if (withOutline) {
+      const o = new THREE.Mesh(geo, outlineMat);
+      o.position.copy(m.position);
+      o.rotation.copy(m.rotation);
+      o.scale.set(1.06, 1.06, 1.03);
+      group.add(o);
+    }
     return m;
   };
 
-  // Soft blob shadow under the car (no shadow maps)
-  const shadowGeo = new THREE.CircleGeometry(1, 16);
+  // Grounded radial contact shadow (no shadow maps)
+  const shadowGeo = new THREE.PlaneGeometry(2.65, 5.5);
   const shadowMat = new THREE.MeshBasicMaterial({
-    color: 0x000000,
+    map: getContactShadowTexture(THREE),
     transparent: true,
-    opacity: 0.48,
     depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
   });
-  const shadow = add(shadowGeo, shadowMat, 0, -0.01, 0, -Math.PI / 2, 0, 0);
-  shadow.scale.set(1.25, 2.8, 1);
+  add(shadowGeo, shadowMat, 0, 0.012, 0.02, -Math.PI / 2, 0, 0);
 
   // Floor / plank
-  add(new THREE.BoxGeometry(1.58, 0.07, 4.10), carbonMat, 0, 0.14, -0.05);
+  add(new THREE.BoxGeometry(1.58, 0.07, 4.10), carbonMat, 0, 0.14, -0.05, 0, 0, 0, true);
 
   // Main monocoque & tapered nose (+Z is forward)
-  add(new THREE.BoxGeometry(0.68, 0.36, 1.85), bodyMat, 0, 0.36, 0.15);
-  add(new THREE.CylinderGeometry(0.11, 0.32, 1.85, 8), bodyMat, 0, 0.29, 1.75, Math.PI / 2, 0, 0);
+  add(new THREE.BoxGeometry(0.68, 0.36, 1.85), bodyMat, 0, 0.36, 0.15, 0, 0, 0, true);
+  add(new THREE.CylinderGeometry(0.11, 0.32, 1.85, 8), bodyMat, 0, 0.29, 1.75, Math.PI / 2, 0, 0, true);
 
   // Sidepods
-  add(new THREE.BoxGeometry(0.42, 0.30, 0.50), bodyMat, -0.47, 0.33, 0.34, 0, 0.05, 0);
-  add(new THREE.BoxGeometry(0.42, 0.30, 0.50), bodyMat, 0.47, 0.33, 0.34, 0, -0.05, 0);
-  add(new THREE.CylinderGeometry(0.13, 0.25, 1.55, 8), bodyMat, -0.40, 0.31, -0.58, Math.PI / 2, 0.14, 0);
-  add(new THREE.CylinderGeometry(0.13, 0.25, 1.55, 8), bodyMat, 0.40, 0.31, -0.58, Math.PI / 2, -0.14, 0);
+  add(new THREE.BoxGeometry(0.42, 0.30, 0.50), bodyMat, -0.47, 0.33, 0.34, 0, 0.05, 0, true);
+  add(new THREE.BoxGeometry(0.42, 0.30, 0.50), bodyMat, 0.47, 0.33, 0.34, 0, -0.05, 0, true);
+  add(new THREE.CylinderGeometry(0.13, 0.25, 1.55, 8), bodyMat, -0.40, 0.31, -0.58, Math.PI / 2, 0.14, 0, true);
+  add(new THREE.CylinderGeometry(0.13, 0.25, 1.55, 8), bodyMat, 0.40, 0.31, -0.58, Math.PI / 2, -0.14, 0, true);
 
   // Engine cover, shark fin & F1 T-cam identifier
   add(new THREE.CylinderGeometry(0.11, 0.27, 1.65, 8), bodyMat, 0, 0.49, -1.15, Math.PI / 2, 0, 0);
   add(new THREE.BoxGeometry(0.05, 0.36, 1.15), bodyMat, 0, 0.70, -1.25);
   add(new THREE.BoxGeometry(0.36, 0.07, 0.10), tCamMat, 0, 0.86, -0.35);
 
-  // Airbox intake & cockpit
+  // Airbox intake & crisp cockpit recess
   add(new THREE.BoxGeometry(0.28, 0.22, 0.36), carbonMat, 0, 0.67, -0.35);
-  add(new THREE.BoxGeometry(0.46, 0.12, 0.72), carbonMat, 0, 0.50, 0.22);
+  add(new THREE.BoxGeometry(0.46, 0.12, 0.72), cockpitMat, 0, 0.50, 0.22);
 
   // Helmet & halo
   add(new THREE.SphereGeometry(0.17, 10, 8), helmetMat, 0, 0.60, 0.12);
@@ -110,12 +156,12 @@ function createF1CarMesh(THREE, hexColor, isSecondCar) {
   add(new THREE.BoxGeometry(0.055, 0.055, 0.42), carbonMat, 0, 0.64, 0.46);
 
   // Front wing & endplates
-  add(new THREE.BoxGeometry(2.20, 0.06, 0.54), bodyMat, 0, 0.16, 2.48);
+  add(new THREE.BoxGeometry(2.20, 0.06, 0.54), bodyMat, 0, 0.16, 2.48, 0, 0, 0, true);
   add(new THREE.BoxGeometry(0.06, 0.24, 0.62), carbonMat, -1.08, 0.24, 2.45);
   add(new THREE.BoxGeometry(0.06, 0.24, 0.62), carbonMat, 1.08, 0.24, 2.45);
 
   // Rear wing
-  add(new THREE.BoxGeometry(1.38, 0.06, 0.36), bodyMat, 0, 0.94, -2.24, -0.14, 0, 0);
+  add(new THREE.BoxGeometry(1.38, 0.06, 0.36), bodyMat, 0, 0.94, -2.24, -0.14, 0, 0, true);
   add(new THREE.BoxGeometry(1.34, 0.045, 0.20), carbonMat, 0, 1.02, -2.36, -0.32, 0, 0);
   add(new THREE.BoxGeometry(0.045, 0.38, 0.14), carbonMat, -0.18, 0.74, -2.18);
   add(new THREE.BoxGeometry(0.045, 0.38, 0.14), carbonMat, 0.18, 0.74, -2.18);
@@ -361,6 +407,7 @@ export class SimViewController {
 
     this.replayMode = 'lap'; // 'lap' | 'fastest'
     this.syncMode = 'race'; // 'race' | 'ghost'
+    this.continuous = false; // default OFF so single-lap behaviour is unchanged
     this.selectedLap = 1;
     this.totalLaps = 1;
     this.cameraMode = 'both'; // 'both' | 'car1' | 'car2' | 'overview'
@@ -370,8 +417,16 @@ export class SimViewController {
 
     this._session = null;
     this._fetchAbort = null;
+    this._prefetchAbort = null;
+    this._lapIndexAbort = null;
     this._loadingLap = false;
+    this._advancingLap = false;
     this._fetchError = null;
+    this._lapTimeline = null;
+    this._lapIndexError = null;
+    this._lapCache = new Map();
+    this._inflightLaps = new Map();
+    this._isScrubbing = false;
     this._lastDriversKey = '';
     this._worldTransform = null;
     this._trackKey = '';
@@ -426,8 +481,12 @@ export class SimViewController {
           pointer-events: none !important;
         }
         #sim-workspace .sim-scrubber-bar { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 8px 10px; background: #222222; border: 1px solid #303030; border-radius: 4px; }
-        #sim-workspace .sim-scrubber-input { flex: 1; accent-color: #da291c; cursor: pointer; height: 5px; }
-        #sim-workspace .sim-scrubber-time { font-family: var(--font-mono); font-size: 11px; font-weight: 700; color: #b0b0b0; min-width: 92px; text-align: right; font-variant-numeric: tabular-nums; }
+        #sim-workspace .sim-scrubber-input { flex: 1; accent-color: #da291c; cursor: pointer; height: 6px; }
+        #sim-workspace .sim-scrubber-input:focus-visible { outline: 2px solid #da291c; outline-offset: 4px; border-radius: 3px; }
+        #sim-workspace .sim-scrubber-time { font-family: var(--font-mono); font-size: 11px; font-weight: 700; color: #b0b0b0; min-width: 108px; text-align: right; font-variant-numeric: tabular-nums; }
+        #sim-workspace .sim-th-scrubber-bar { display: none; position: absolute; bottom: 12px; left: 12px; right: 12px; z-index: 25; align-items: center; gap: 10px; padding: 8px 12px; background: rgba(24, 24, 24, 0.90); border: 1px solid #303030; border-radius: 8px; backdrop-filter: blur(6px); }
+        #sim-canvas-wrap.is-theatre .sim-th-scrubber-bar,
+        #sim-canvas-wrap:fullscreen .sim-th-scrubber-bar { display: flex; }
         #sim-workspace .sim-flags-banner { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; min-height: 22px; }
         #sim-workspace .sim-status-pill { font-family: var(--font-mono); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; padding: 2px 7px; border-radius: 2px; border: 1px solid #444444; background: #222222; color: #b0b0b0; }
         #sim-workspace .sim-status-pill.flag-pit { border-color: #38bdf8; color: #7dd3fc; background: rgba(56, 189, 248, 0.14); }
@@ -457,6 +516,7 @@ export class SimViewController {
           <select class="sim-lap-select" id="sim-lap-select" aria-label="Select Lap"></select>
           <button type="button" class="btn btn-ghost btn-sm" id="sim-lap-next" aria-label="Next Lap">▶</button>
         </div>
+        <button type="button" class="sim-seg-btn" id="sim-continuous-btn" aria-pressed="false" title="Auto-advance across laps to finish">Continuous</button>
         <div class="sim-seg-group" role="group" aria-label="Sync Mode">
           <button type="button" class="sim-seg-btn active" data-sim-sync="race">Race Clock</button>
           <button type="button" class="sim-seg-btn" data-sim-sync="ghost">Ghost Start</button>
@@ -491,6 +551,7 @@ export class SimViewController {
     this.lapSelect = document.getElementById('sim-lap-select');
     this.lapPrevBtn = document.getElementById('sim-lap-prev');
     this.lapNextBtn = document.getElementById('sim-lap-next');
+    this.continuousBtn = document.getElementById('sim-continuous-btn');
 
     // Add flags banner + scrubber bar inside sim-panel
     const layoutEl = this.workspace.querySelector('.sim-layout');
@@ -513,7 +574,7 @@ export class SimViewController {
       scrubBar.id = 'sim-scrubber-bar';
       scrubBar.className = 'sim-scrubber-bar';
       scrubBar.innerHTML = `
-        <input type="range" class="sim-scrubber-input" id="sim-scrubber" min="0" max="1000" value="0" aria-label="Replay Timeline Scrubber" />
+        <input type="range" class="sim-scrubber-input" id="sim-scrubber" min="0" max="1000" step="1" value="0" tabindex="0" aria-label="Replay Timeline Scrubber" aria-valuemin="0" aria-valuemax="1000" aria-valuenow="0" aria-valuetext="0:00.0 of 0:00.0" />
         <span class="sim-scrubber-time" id="sim-scrubber-time">0:00.0 / 0:00.0</span>
       `;
       colWrap.appendChild(scrubBar);
@@ -536,10 +597,20 @@ export class SimViewController {
           <button type="button" class="btn btn-primary btn-sm" id="sim-th-play">Play</button>
           <button type="button" class="btn btn-secondary btn-sm" id="sim-th-speed">1x</button>
           <button type="button" class="btn btn-secondary btn-sm" id="sim-th-sync">Race Clock</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="sim-th-continuous" aria-pressed="false">Continuous</button>
           <button type="button" class="btn btn-ghost btn-sm" id="sim-th-exit" aria-label="Exit theatre mode">Exit</button>
         </div>
       `;
       this.canvasWrap.appendChild(hud);
+
+      const thScrub = document.createElement('div');
+      thScrub.id = 'sim-th-scrubber-bar';
+      thScrub.className = 'sim-th-scrubber-bar';
+      thScrub.innerHTML = `
+        <input type="range" class="sim-scrubber-input" id="sim-th-scrubber" min="0" max="1000" step="1" value="0" tabindex="0" aria-label="Theatre Replay Timeline Scrubber" aria-valuemin="0" aria-valuemax="1000" aria-valuenow="0" aria-valuetext="0:00.0 of 0:00.0" />
+        <span class="sim-scrubber-time" id="sim-th-scrubber-time">0:00.0 / 0:00.0</span>
+      `;
+      this.canvasWrap.appendChild(thScrub);
       const thStyle = document.createElement('style');
       thStyle.textContent = `
         #sim-canvas-wrap.is-theatre, #sim-canvas-wrap:fullscreen {
@@ -567,7 +638,10 @@ export class SimViewController {
     this.thPlayBtn = document.getElementById('sim-th-play');
     this.thSpeedBtn = document.getElementById('sim-th-speed');
     this.thSyncBtn = document.getElementById('sim-th-sync');
+    this.thContinuousBtn = document.getElementById('sim-th-continuous');
     this.thExitBtn = document.getElementById('sim-th-exit');
+    this.thScrubberEl = document.getElementById('sim-th-scrubber');
+    this.thScrubberTimeEl = document.getElementById('sim-th-scrubber-time');
     this.isTheatre = false;
 
     // Off-screen indicators inside canvasWrap
@@ -636,11 +710,11 @@ export class SimViewController {
     this._camDirSmooth = new THREE.Vector3(0, 0, 1);
     this._camDistSmooth = 64;
 
-    this.scene.add(new THREE.HemisphereLight(0xe2e8f0, 0x18181b, 0.85));
-    const keyLight = new THREE.DirectionalLight(0xffffff, 0.9);
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x1a1a1a, 0.5));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 0.65);
     keyLight.position.set(160, 320, 140);
     this.scene.add(keyLight);
-    const fillLight = new THREE.DirectionalLight(0xcbd5e1, 0.4);
+    const fillLight = new THREE.DirectionalLight(0xd1d5db, 0.22);
     fillLight.position.set(-140, 180, -140);
     this.scene.add(fillLight);
 
@@ -691,15 +765,22 @@ export class SimViewController {
     });
     this.lapPrevBtn?.addEventListener('click', () => this.setLap(this.selectedLap - 1));
     this.lapNextBtn?.addEventListener('click', () => this.setLap(this.selectedLap + 1));
+    this.continuousBtn?.addEventListener('click', () => this.setContinuous(!this.continuous));
 
-    this.scrubberEl?.addEventListener('input', () => {
-      if (!this._session) return;
-      this.pause();
-      const frac = Number(this.scrubberEl.value) / 1000;
-      const maxTime = this._getSimDuration();
-      this.elapsedSec = frac * maxTime;
-      this.draw(0);
-    });
+    const bindScrubber = (el) => {
+      if (!el) return;
+      el.addEventListener('pointerdown', () => { this._isScrubbing = true; });
+      el.addEventListener('pointerup', () => { this._isScrubbing = false; });
+      el.addEventListener('blur', () => { this._isScrubbing = false; });
+      el.addEventListener('input', () => this._onScrubberSeek(Number(el.value) / 1000));
+      el.addEventListener('change', () => {
+        this._isScrubbing = false;
+        this._onScrubberSeek(Number(el.value) / 1000);
+      });
+      el.addEventListener('keydown', (e) => this._onScrubberKeydown(e));
+    };
+    bindScrubber(this.scrubberEl);
+    bindScrubber(this.thScrubberEl);
 
     this.theatreBtn?.addEventListener('click', () => this.toggleTheatreMode());
     this.thExitBtn?.addEventListener('click', () => this.toggleTheatreMode(false));
@@ -718,6 +799,7 @@ export class SimViewController {
       this.setSyncMode(next);
       if (this.thSyncBtn) this.thSyncBtn.textContent = next === 'race' ? 'Race Clock' : 'Ghost Start';
     });
+    this.thContinuousBtn?.addEventListener('click', () => this.setContinuous(!this.continuous));
     document.addEventListener('fullscreenchange', () => {
       if (!document.fullscreenElement && this.isTheatre) {
         this._applyTheatreState(false);
@@ -767,6 +849,10 @@ export class SimViewController {
     for (const b of this.modeBtns) {
       b.classList.toggle('active', b.dataset.simMode === mode);
     }
+    if (mode === 'fastest' && this.continuous) {
+      this.continuous = false;
+      this._syncContinuousButtons();
+    }
     this.elapsedSec = 0;
     this.pause();
     this._camSnapNext = true;
@@ -785,6 +871,34 @@ export class SimViewController {
     this.draw(0);
   }
 
+  _syncContinuousButtons() {
+    for (const btn of [this.continuousBtn, this.thContinuousBtn]) {
+      if (!btn) continue;
+      btn.classList.toggle('active', this.continuous);
+      btn.setAttribute('aria-pressed', this.continuous ? 'true' : 'false');
+    }
+  }
+
+  setContinuous(on) {
+    const next = Boolean(on) && this.replayMode === 'lap' && this._hasTwoDrivers();
+    if (this.continuous === next) return;
+    this.continuous = next;
+    this._syncContinuousButtons();
+    if (this.continuous) {
+      // Race Clock semantics default when entering Continuous mode
+      if (this.syncMode !== 'race') {
+        this.syncMode = 'race';
+        for (const b of this.syncBtns) {
+          b.classList.toggle('active', b.dataset.simSync === 'race');
+        }
+      }
+      this._loadLapIndex();
+      this._prefetchNextLaps();
+    }
+    this._updateFlagsBanner();
+    this.draw(0);
+  }
+
   setLap(lapNum) {
     const clamped = Math.max(1, Math.min(this.totalLaps || 1, Math.round(lapNum)));
     if (clamped === this.selectedLap && this._session?.mode === 'lap') return;
@@ -796,6 +910,166 @@ export class SimViewController {
     if (this.replayMode === 'lap') {
       this._loadLapReplay();
     }
+  }
+
+  _getLapCacheKey(lap) {
+    const { sessionKey, selectedDrivers } = store.state;
+    return `${sessionKey}:${(selectedDrivers || []).slice(0, 2).join(',')}:L${lap}`;
+  }
+
+  _getCachedLap(lap) {
+    const key = this._getLapCacheKey(lap);
+    if (!this._lapCache.has(key)) return null;
+    const val = this._lapCache.get(key);
+    // Refresh LRU order
+    this._lapCache.delete(key);
+    this._lapCache.set(key, val);
+    return val;
+  }
+
+  _setCachedLap(lap, session) {
+    const key = this._getLapCacheKey(lap);
+    if (this._lapCache.has(key)) this._lapCache.delete(key);
+    while (this._lapCache.size >= MAX_LAP_CACHE_SIZE) {
+      const oldest = this._lapCache.keys().next().value;
+      this._lapCache.delete(oldest);
+    }
+    this._lapCache.set(key, session);
+  }
+
+  async _fetchOrGetLap(lap, signal) {
+    const cached = this._getCachedLap(lap);
+    if (cached) return cached;
+    const key = this._getLapCacheKey(lap);
+    if (this._inflightLaps.has(key)) {
+      return this._inflightLaps.get(key);
+    }
+    const { sessionKey, selectedDrivers } = store.state;
+    const promise = fetchLapReplay(sessionKey, selectedDrivers.slice(0, 2), lap, signal)
+      .then((data) => {
+        const built = buildLapReplaySession(data);
+        this._setCachedLap(lap, built);
+        return built;
+      })
+      .finally(() => {
+        this._inflightLaps.delete(key);
+      });
+    this._inflightLaps.set(key, promise);
+    return promise;
+  }
+
+  _prefetchNextLaps() {
+    if (!this.continuous || this.replayMode !== 'lap' || !this._hasTwoDrivers()) return;
+    const nextLap = this.selectedLap + 1;
+    if (nextLap > (this.totalLaps || 1)) return;
+    if (this._getCachedLap(nextLap)) return;
+    this._prefetchAbort?.abort();
+    const ctrl = new AbortController();
+    this._prefetchAbort = ctrl;
+    this._fetchOrGetLap(nextLap, ctrl.signal).catch(() => {
+      // ignore background prefetch errors
+    });
+  }
+
+  async _loadLapIndex() {
+    if (!this._hasTwoDrivers()) return;
+    const { sessionKey, selectedDrivers } = store.state;
+    this._lapIndexAbort?.abort();
+    const ctrl = new AbortController();
+    this._lapIndexAbort = ctrl;
+    this._lapIndexError = null;
+    try {
+      const raw = await fetchLapIndex(sessionKey, selectedDrivers.slice(0, 2), ctrl.signal);
+      if (ctrl.signal.aborted) return;
+      this._lapTimeline = buildLapIndexTimeline(raw);
+      if (this._lapTimeline.totalLaps > 0) {
+        this.totalLaps = this._lapTimeline.totalLaps;
+        this._updateLapDropdown();
+      }
+      this.draw(0);
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      this._lapIndexError = err?.message || 'Lap index unavailable';
+      this._updateFlagsBanner();
+    }
+  }
+
+  _getTimelineWindow() {
+    if (this.continuous && this.replayMode === 'lap' && this._lapTimeline?.entries?.length) {
+      const entries = this._lapTimeline.entries;
+      const curEntry = entries.find((e) => e.lap === this.selectedLap);
+      const cumStart = curEntry ? curEntry.cumStart : 0;
+      const totalDuration = Math.max(1, this._lapTimeline.totalDuration);
+      const globalElapsed = Math.max(0, Math.min(totalDuration, cumStart + this.elapsedSec));
+      return { isContinuous: true, globalElapsed, totalDuration, cumStart };
+    }
+    const maxTime = this._getSimDuration();
+    return {
+      isContinuous: false,
+      globalElapsed: Math.max(0, Math.min(maxTime, this.elapsedSec)),
+      totalDuration: maxTime,
+      cumStart: 0,
+    };
+  }
+
+  _onScrubberSeek(rawFrac) {
+    if (!this._session) return;
+    const frac = Math.max(0, Math.min(1, Number.isFinite(rawFrac) ? rawFrac : 0));
+    const wasPlaying = this.playing;
+
+    if (this.continuous && this.replayMode === 'lap' && this._lapTimeline?.entries?.length) {
+      const entries = this._lapTimeline.entries;
+      const totalDur = Math.max(1, this._lapTimeline.totalDuration);
+      const targetGlobal = frac * totalDur;
+      let lo = 0;
+      let hi = entries.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (entries[mid].cumEnd < targetGlobal) lo = mid + 1;
+        else hi = mid;
+      }
+      const targetEntry = entries[lo];
+      const localElapsed = Math.max(0, targetGlobal - targetEntry.cumStart);
+      if (wasPlaying) this.pause({ skipDraw: true });
+      this.elapsedSec = localElapsed;
+      if (targetEntry.lap !== this.selectedLap) {
+        this.selectedLap = targetEntry.lap;
+        if (this.lapSelect) this.lapSelect.value = String(this.selectedLap);
+        this._camSnapNext = true;
+        this._loadLapReplay({ preserveElapsed: true });
+        return;
+      }
+      this.draw(0);
+      return;
+    }
+
+    const maxTime = this._getSimDuration();
+    if (wasPlaying) this.pause({ skipDraw: true });
+    this.elapsedSec = frac * maxTime;
+    this.draw(0);
+  }
+
+  _onScrubberKeydown(e) {
+    if (!this._session) return;
+    const { totalDuration, globalElapsed } = this._getTimelineWindow();
+    const step = e.shiftKey ? 5 : 1;
+    let nextGlobal = null;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+      nextGlobal = Math.min(totalDuration, globalElapsed + step);
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+      nextGlobal = Math.max(0, globalElapsed - step);
+    } else if (e.key === 'PageUp') {
+      nextGlobal = Math.min(totalDuration, globalElapsed + 10);
+    } else if (e.key === 'PageDown') {
+      nextGlobal = Math.max(0, globalElapsed - 10);
+    } else if (e.key === 'Home') {
+      nextGlobal = 0;
+    } else if (e.key === 'End') {
+      nextGlobal = totalDuration;
+    }
+    if (nextGlobal === null) return;
+    e.preventDefault();
+    this._onScrubberSeek(nextGlobal / Math.max(1e-3, totalDuration));
   }
 
   _hasTwoDrivers() {
@@ -828,6 +1102,7 @@ export class SimViewController {
       this.playBtn,
       this.resetBtn,
       this.scrubberEl,
+      this.thScrubberEl,
       ...this.camBtns,
       ...this.speedBtns,
     ];
@@ -837,6 +1112,9 @@ export class SimViewController {
     for (const b of [...this.modeBtns, ...this.syncBtns]) {
       b.disabled = !enabled;
     }
+    if (this.continuousBtn) this.continuousBtn.disabled = !enabled || !isLap;
+    if (this.thContinuousBtn) this.thContinuousBtn.disabled = !enabled || !isLap;
+    if (this.theatreBtn) this.theatreBtn.disabled = !enabled;
     if (this.lapSelect) this.lapSelect.disabled = !enabled || !isLap;
     if (this.lapPrevBtn) this.lapPrevBtn.disabled = !enabled || !isLap || this.selectedLap <= 1;
     if (this.lapNextBtn) this.lapNextBtn.disabled = !enabled || !isLap || this.selectedLap >= this.totalLaps;
@@ -847,6 +1125,10 @@ export class SimViewController {
     if (!this._hasTwoDrivers()) {
       this._lastDriversKey = '';
       this._session = null;
+      this._lapTimeline = null;
+      this._lapCache.clear();
+      this._inflightLaps.clear();
+      if (this.isTheatre) this.toggleTheatreMode(false);
       this._renderEmptyState('Select two drivers in the left panel to compare laps in 3D');
       return;
     }
@@ -860,12 +1142,19 @@ export class SimViewController {
       this._lastDriversKey = driversKey;
       this._trackKey = '';
       this._worldTransform = null;
+      this._lapTimeline = null;
+      this._lapIndexError = null;
+      this._lapCache.clear();
+      this._inflightLaps.clear();
       this.elapsedSec = 0;
       this.pause();
       const refLapNum = Number(store.state.telemetry?.laps?.[0]?.lap_number);
       this.selectedLap = Number.isFinite(refLapNum) && refLapNum >= 1
         ? Math.min(this.totalLaps, refLapNum)
         : 1;
+      if (this.continuous && this.replayMode === 'lap') {
+        this._loadLapIndex();
+      }
     }
     this._updateLapDropdown();
     this._refreshSessionData();
@@ -931,9 +1220,28 @@ export class SimViewController {
     }
   }
 
-  async _loadLapReplay() {
+  async _loadLapReplay({ preserveElapsed = false, keepPlaying = false, seamless = false } = {}) {
     if (!this._hasTwoDrivers() || this.replayMode !== 'lap') return;
-    const { sessionKey, selectedDrivers } = store.state;
+    const targetLap = this.selectedLap;
+
+    // Fast path: cached lap in Continuous / revisit mode
+    const cached = this._getCachedLap(targetLap);
+    if (cached) {
+      this._loadingLap = false;
+      this._fetchError = null;
+      this._session = cached;
+      if (this._session.totalLaps > 0) {
+        this.totalLaps = this._session.totalLaps;
+        this._updateLapDropdown();
+      }
+      if (!preserveElapsed) this.elapsedSec = 0;
+      if (!seamless) this._camSnapNext = true;
+      this._applySession();
+      this._prefetchNextLaps();
+      if (keepPlaying && !this.playing) this.play();
+      return;
+    }
+
     this._fetchAbort?.abort();
     const ctrl = new AbortController();
     this._fetchAbort = ctrl;
@@ -943,21 +1251,19 @@ export class SimViewController {
     this._updateFlagsBanner();
 
     try {
-      const data = await fetchLapReplay(
-        sessionKey,
-        selectedDrivers.slice(0, 2),
-        this.selectedLap,
-        ctrl.signal,
-      );
-      if (ctrl.signal.aborted) return;
+      const built = await this._fetchOrGetLap(targetLap, ctrl.signal);
+      if (ctrl.signal.aborted || targetLap !== this.selectedLap) return;
       this._loadingLap = false;
-      this._session = buildLapReplaySession(data);
+      this._session = built;
       if (this._session.totalLaps > 0) {
         this.totalLaps = this._session.totalLaps;
         this._updateLapDropdown();
       }
-      this._camSnapNext = true;
+      if (!preserveElapsed) this.elapsedSec = 0;
+      if (!seamless) this._camSnapNext = true;
       this._applySession();
+      this._prefetchNextLaps();
+      if (keepPlaying && !this.playing) this.play();
     } catch (err) {
       if (err?.name === 'AbortError') return;
       this._loadingLap = false;
@@ -1036,7 +1342,35 @@ export class SimViewController {
 
   _renderEmptyState(message) {
     this.pause();
-    this._setControlsEnabled(this._hasTwoDrivers());
+    const hasTwo = this._hasTwoDrivers();
+    this._setControlsEnabled(hasTwo);
+    if (!hasTwo) {
+      if (this.subtitleEl) this.subtitleEl.textContent = message;
+      if (this.lapReadout) this.lapReadout.textContent = '—';
+      if (this.gapReadout) this.gapReadout.textContent = '—';
+      if (this.camCar1Btn) this.camCar1Btn.textContent = 'Car 1';
+      if (this.camCar2Btn) this.camCar2Btn.textContent = 'Car 2';
+      if (this.scrubberEl) this.scrubberEl.value = '0';
+      if (this.scrubberTimeEl) this.scrubberTimeEl.textContent = '0:00.0 / 0:00.0';
+      if (this.thScrubberTimeEl) this.thScrubberTimeEl.textContent = '0:00.0 / 0:00.0';
+      this.carEls.forEach((els, idx) => {
+        if (!els) return;
+        if (els.card) {
+          els.card.style.setProperty('--car-accent', '#475569');
+          const footer = els.card.querySelectorAll('.sim-car-meta span, .sim-compound, .sim-lap-time');
+          footer.forEach((sp) => { sp.textContent = '—'; });
+        }
+        if (els.dot) els.dot.style.background = '#64748b';
+        if (els.name) els.name.textContent = `Driver ${idx + 1}`;
+        if (els.sector) els.sector.textContent = '—';
+        if (els.speed) els.speed.textContent = '—';
+        if (els.gear) els.gear.textContent = '—';
+        if (els.throttleVal) els.throttleVal.textContent = '—';
+        if (els.throttleBar) els.throttleBar.style.width = '0%';
+        if (els.brake) { els.brake.textContent = 'BRAKE —'; els.brake.classList.remove('brake-on'); }
+        if (els.drs) { els.drs.textContent = 'DRS —'; els.drs.classList.remove('drs-on'); }
+      });
+    }
     if (this.emptyOverlayEl) {
       this.emptyOverlayEl.textContent = message;
       this.emptyOverlayEl.classList.remove('hidden');
@@ -1059,19 +1393,32 @@ export class SimViewController {
     if (this._loadingLap) {
       pills.push(`<span class="sim-status-pill">Loading Lap ${this.selectedLap}…</span>`);
     }
+    if (this.continuous && this.replayMode === 'lap') {
+      pills.push(`<span class="sim-status-pill">Continuous · Lap ${this.selectedLap}/${this.totalLaps}</span>`);
+      if (this._lapIndexError) {
+        pills.push('<span class="sim-status-pill flag-del">Lap Index Unavailable</span>');
+      }
+    }
     const f = this._session?.flags;
     if (f) {
       if (f.pit) pills.push('<span class="sim-status-pill flag-pit">Pit Lap</span>');
       if (f.safety_car) pills.push('<span class="sim-status-pill flag-sc">Safety Car</span>');
       if (f.vsc) pills.push('<span class="sim-status-pill flag-vsc">VSC</span>');
       if (f.deleted) pills.push('<span class="sim-status-pill flag-del">Deleted Lap</span>');
-      if (f.missing_telemetry) pills.push('<span class="sim-status-pill flag-miss">Missing Telemetry</span>');
+      if (f.missing_telemetry) {
+        const missingDrivers = this._session.drivers.filter((d) => d.samples.length < 2).map((d) => d.code);
+        const label = missingDrivers.length === 1
+          ? `DNF / Missing: ${missingDrivers[0]}`
+          : 'Missing Telemetry';
+        pills.push(`<span class="sim-status-pill flag-miss">${label}</span>`);
+      }
     }
     if (this.syncMode === 'race' && this.replayMode === 'lap' && this._session) {
       const rc = computeRaceClockOffsets(
         store.state.analysis,
         store.state.selectedDrivers,
         this._session.lap,
+        this._lapTimeline,
       );
       if (!rc.supported) {
         pills.push('<span class="sim-status-pill">Race Clock: Start-Aligned (No Cumulative Gap)</span>');
@@ -1088,6 +1435,7 @@ export class SimViewController {
       store.state.analysis,
       store.state.selectedDrivers,
       this._session.lap,
+      this._lapTimeline,
     );
   }
 
@@ -1266,11 +1614,21 @@ export class SimViewController {
   play() {
     if (this.playing || !this._session) return;
     const maxTime = this._getSimDuration();
-    if (this.elapsedSec >= maxTime) this.elapsedSec = 0;
+    if (this.elapsedSec >= maxTime) {
+      if (this.continuous && this.replayMode === 'lap' && this.selectedLap < this.totalLaps) {
+        this._advanceToNextLap(0);
+        return;
+      }
+      this.elapsedSec = 0;
+    }
 
     this.playing = true;
     if (this.playBtn) this.playBtn.textContent = 'Pause';
+    if (this.thPlayBtn) this.thPlayBtn.textContent = 'Pause';
     this._lastTs = null;
+    if (this.continuous && this.replayMode === 'lap') {
+      this._prefetchNextLaps();
+    }
 
     const tick = (ts) => {
       if (!this.playing || document.hidden || store.state.viewMode !== 'sim') {
@@ -1281,23 +1639,61 @@ export class SimViewController {
       let dt = 0;
       if (this._lastTs !== null) {
         dt = Math.min(0.1, (ts - this._lastTs) / 1000);
-        this.elapsedSec = Math.min(dur, this.elapsedSec + dt * this.speed);
+        this.elapsedSec += dt * this.speed;
       }
       this._lastTs = ts;
-      this.draw(dt);
+
       if (this.elapsedSec >= dur) {
-        this.pause();
-        return;
+        if (this.continuous && this.replayMode === 'lap' && this.selectedLap < this.totalLaps) {
+          const overshoot = Math.max(0, this.elapsedSec - dur);
+          const continued = this._advanceToNextLap(overshoot);
+          if (!continued) return;
+        } else {
+          this.elapsedSec = dur;
+          this.draw(dt);
+          this.pause();
+          return;
+        }
+      } else {
+        this.draw(dt);
       }
       this._rafId = window.requestAnimationFrame(tick);
     };
     this._rafId = window.requestAnimationFrame(tick);
   }
 
-  pause() {
+  _advanceToNextLap(overshoot) {
+    this.selectedLap += 1;
+    if (this.lapSelect) this.lapSelect.value = String(this.selectedLap);
+    this.elapsedSec = overshoot;
+    const cached = this._getCachedLap(this.selectedLap);
+    if (cached) {
+      this._session = cached;
+      if (this._session.totalLaps > 0) {
+        this.totalLaps = this._session.totalLaps;
+        this._updateLapDropdown();
+      }
+      const hasSamples = this._session.drivers.some((d) => d.samples.length >= 2);
+      if (!hasSamples && this.selectedLap < this.totalLaps) {
+        // Honest DNF/missing lap skip in Continuous playback
+        return this._advanceToNextLap(0);
+      }
+      this._applySession();
+      this._prefetchNextLaps();
+      return true;
+    }
+
+    // Not yet cached: pause RAF loop briefly, load lap, and auto-resume
+    this.pause({ skipDraw: true });
+    this._loadLapReplay({ preserveElapsed: true, keepPlaying: true, seamless: true });
+    return false;
+  }
+
+  pause({ skipDraw = false } = {}) {
     this.playing = false;
     const maxTime = this._getSimDuration();
-    const label = this.elapsedSec >= maxTime && this._session ? 'Replay' : 'Play';
+    const atFinish = this.elapsedSec >= maxTime && (!this.continuous || this.selectedLap >= this.totalLaps);
+    const label = atFinish && this._session ? 'Replay' : 'Play';
     if (this.playBtn) this.playBtn.textContent = label;
     if (this.thPlayBtn) this.thPlayBtn.textContent = label;
     if (this._rafId !== null) {
@@ -1306,16 +1702,22 @@ export class SimViewController {
     }
     this._lastTs = null;
     // Ensure track & cars render cleanly on pause frame
-    if (store.state.viewMode === 'sim' && this._session) {
+    if (!skipDraw && store.state.viewMode === 'sim' && this._session) {
       this.draw(0);
     }
   }
 
   reset() {
     this.elapsedSec = 0;
-    this.pause();
+    this.pause({ skipDraw: true });
     this.setSpeed(1);
     this._camSnapNext = true;
+    if (this.continuous && this.replayMode === 'lap' && this.selectedLap !== 1) {
+      this.selectedLap = 1;
+      if (this.lapSelect) this.lapSelect.value = '1';
+      this._loadLapReplay();
+      return;
+    }
     this.draw(0);
   }
 
@@ -1362,40 +1764,54 @@ export class SimViewController {
   _updateReadouts(d1, d2, s1, s2, t1, t2, maxTime) {
     if (this.lapReadout) {
       if (this.replayMode === 'lap') {
-        this.lapReadout.textContent = `${d1.code} vs ${d2.code} · Lap ${this._session.lap}`;
+        const lapLabel = this.continuous
+          ? `Lap ${this._session.lap}/${this.totalLaps}`
+          : `Lap ${this._session.lap}`;
+        this.lapReadout.textContent = `${d1.code} vs ${d2.code} · ${lapLabel}`;
       } else {
         this.lapReadout.textContent = `${d1.code} L${d1.lapNumber || '—'} vs ${d2.code} L${d2.lapNumber || '—'}`;
       }
     }
 
-    let gapVal = 0;
-    if (this.replayMode === 'fastest' && this.elapsedSec >= maxTime) {
+    const { offsets } = this._getStartOffsets();
+    const clampedElapsed = Math.max(0, Math.min(this.elapsedSec, maxTime));
+    let gapVal = null;
+    if (this.replayMode === 'fastest' && clampedElapsed >= maxTime) {
       gapVal = Math.abs((d1.lapTime || 0) - (d2.lapTime || 0));
-    } else if (this.syncMode === 'race' && this.replayMode === 'lap') {
-      gapVal = Math.abs(t1 - t2);
     } else {
-      const f1 = s1?.distProgress ?? s1?.progress ?? 0;
-      const f2 = s2?.distProgress ?? s2?.progress ?? 0;
-      gapVal = Math.abs(f1 - f2) * Math.max(d1.lapTime || 0, d2.lapTime || 0);
+      gapVal = computeDistanceGapSec(d1, d2, s1, s2, offsets, clampedElapsed);
     }
-    odometerUpdate(this.gapReadout, `+${gapVal.toFixed(3)}s`, { animate: false });
+
+    const gapText = Number.isFinite(gapVal) ? `+${gapVal.toFixed(3)}s` : '—';
+    odometerUpdate(this.gapReadout, gapText, { animate: false });
     if (this.thLapEl && this._session) {
       const lapNum = this.replayMode === 'lap' ? this._session.lap : (d1.lapNumber || '—');
       const tot = this._session.totalLaps || '—';
       this.thLapEl.textContent = `LAP ${lapNum}/${tot}`;
     }
     if (this.thDriversEl) this.thDriversEl.textContent = `${d1.code} vs ${d2.code}`;
-    if (this.thGapEl) this.thGapEl.textContent = `+${gapVal.toFixed(3)}s`;
-    if (this.thPlayBtn) this.thPlayBtn.textContent = this.playing ? 'Pause' : (this.elapsedSec >= maxTime ? 'Replay' : 'Play');
+    if (this.thGapEl) this.thGapEl.textContent = gapText;
+    const atFinish = clampedElapsed >= maxTime && (!this.continuous || this.selectedLap >= this.totalLaps);
+    if (this.thPlayBtn) this.thPlayBtn.textContent = this.playing ? 'Pause' : (atFinish ? 'Replay' : 'Play');
     if (this.thSpeedBtn) this.thSpeedBtn.textContent = `${this.speed}x`;
     if (this.thSyncBtn) this.thSyncBtn.textContent = this.syncMode === 'race' ? 'Race Clock' : 'Ghost Start';
+    this._syncContinuousButtons();
 
-    if (this.scrubberEl) {
-      this.scrubberEl.value = String(Math.round((this.elapsedSec / Math.max(1e-3, maxTime)) * 1000));
+    const { isContinuous, globalElapsed, totalDuration } = this._getTimelineWindow();
+    const scrubVal = String(Math.round((globalElapsed / Math.max(1e-3, totalDuration)) * 1000));
+    const timeLabel = `${formatClock(globalElapsed)} / ${formatClock(totalDuration)}`;
+    const valueText = isContinuous && this._session
+      ? `${formatClock(globalElapsed)} of ${formatClock(totalDuration)}, Lap ${this._session.lap} of ${this.totalLaps}`
+      : `${formatClock(globalElapsed)} of ${formatClock(totalDuration)}`;
+
+    for (const el of [this.scrubberEl, this.thScrubberEl]) {
+      if (!el) continue;
+      if (!this._isScrubbing) el.value = scrubVal;
+      el.setAttribute('aria-valuenow', scrubVal);
+      el.setAttribute('aria-valuetext', valueText);
     }
-    if (this.scrubberTimeEl) {
-      this.scrubberTimeEl.textContent = `${formatClock(this.elapsedSec)} / ${formatClock(maxTime)}`;
-    }
+    if (this.scrubberTimeEl) this.scrubberTimeEl.textContent = timeLabel;
+    if (this.thScrubberTimeEl) this.thScrubberTimeEl.textContent = timeLabel;
 
     [
       [d1, s1, this.carEls[0]],
@@ -1404,7 +1820,7 @@ export class SimViewController {
       if (!els) return;
       const pct = samp?.progress ?? 0;
       const secNum = pct < 0.3333 ? 1 : pct < 0.6667 ? 2 : 3;
-      if (els.sector) els.sector.textContent = samp ? `Sector ${secNum}` : 'No Data';
+      if (els.sector) els.sector.textContent = samp ? `Sector ${secNum}` : 'DNF / No Data';
       if (els.speed) els.speed.textContent = samp?.speed !== null && samp?.speed !== undefined ? String(Math.round(samp.speed)) : '—';
       if (els.gear) els.gear.textContent = samp?.gear !== null && samp?.gear !== undefined ? String(Math.max(0, Math.min(8, Math.round(samp.gear)))) : '—';
       if (els.rpm) els.rpm.closest('.sim-metric-row, .sim-stat-row, div')?.classList.add('hidden');
@@ -1491,7 +1907,8 @@ export class SimViewController {
           const ox = cx + Math.cos(angle) * r;
           const oy = cy + Math.sin(angle) * r;
           const arrow = dx < -20 ? '◀ ' : dx > 20 ? '▶ ' : dy < 0 ? '▲ ' : '▼ ';
-          offEl.textContent = `${arrow}${drivers[i].code} · +${gapSec.toFixed(1)}s`;
+          const gapLbl = Number.isFinite(gapSec) ? ` · +${gapSec.toFixed(1)}s` : '';
+          offEl.textContent = `${arrow}${drivers[i].code}${gapLbl}`;
           offEl.style.setProperty('--tag-color', drivers[i].color);
           offEl.style.left = `${ox}px`;
           offEl.style.top = `${oy}px`;
@@ -1547,7 +1964,7 @@ export class SimViewController {
       return { pos: new THREE.Vector3(w.x, 0.05, w.z), tan };
     });
 
-    // Prevent solid cars from visually colliding when within proximity
+    // Smooth lateral separation when cars are within proximity (no longitudinal snap at t=0)
     const offsets = [new THREE.Vector3(), new THREE.Vector3()];
     if (rawPoses[0] && rawPoses[1]) {
       const dist = rawPoses[0].pos.distanceTo(rawPoses[1].pos);
@@ -1556,12 +1973,8 @@ export class SimViewController {
         const tAvg = rawPoses[0].tan;
         const nx = -tAvg.z;
         const nz = tAvg.x;
-        offsets[0].set(-nx * 1.85 * sep, 0, -nz * 1.85 * sep);
-        offsets[1].set(nx * 1.85 * sep, 0, nz * 1.85 * sep);
-        if (clampedElapsed === 0) {
-          offsets[1].x -= tAvg.x * 1.1;
-          offsets[1].z -= tAvg.z * 1.1;
-        }
+        offsets[0].set(-nx * 1.65 * sep, 0, -nz * 1.65 * sep);
+        offsets[1].set(nx * 1.65 * sep, 0, nz * 1.65 * sep);
       }
     }
 
@@ -1575,6 +1988,8 @@ export class SimViewController {
     let desiredPos;
     let desiredLook;
     let camDist = 70;
+    let bothFitActive = false;
+    let activeBackDir = null;
 
     if (this.cameraMode === 'overview') {
       const halfX = Math.max(this._trackHalfSpanX || 350, 150);
@@ -1590,30 +2005,38 @@ export class SimViewController {
     } else if (this.cameraMode === 'both' && poses[0] && poses[1]) {
       const sep = poses[0].pos.distanceTo(poses[1].pos);
       const targetTan = poses[0].tan;
+      const dirRate = 2.2 + (this.speed - 1) * 0.6;
       if (this._camSnapNext || dt <= 0) this._camDirSmooth.copy(targetTan);
-      else this._camDirSmooth.lerp(targetTan, 1 - Math.exp(-2.2 * dt)).normalize();
+      else this._camDirSmooth.lerp(targetTan, 1 - Math.exp(-dirRate * dt)).normalize();
 
       const backDir = new THREE.Vector3(-this._camDirSmooth.x * 0.52, 0.92, -this._camDirSmooth.z * 0.52).normalize();
+      activeBackDir = backDir;
       const worldUp = new THREE.Vector3(0, 1, 0);
       const camRight = new THREE.Vector3().crossVectors(worldUp, backDir).normalize();
       const camUp = new THREE.Vector3().crossVectors(backDir, camRight).normalize();
 
       const halfVec = poses[1].pos.clone().sub(poses[0].pos).multiplyScalar(0.5);
-      const carMargin = 14;
+      const carMargin = 16;
       const dx = Math.abs(halfVec.dot(camRight)) + carMargin;
       const dy = Math.abs(halfVec.dot(camUp)) + carMargin;
       const dz = Math.abs(halfVec.dot(backDir));
       const tanV = Math.tan(THREE.MathUtils.degToRad(CAM_FOV) * 0.5);
       const tanH = tanV * Math.max(0.5, this.camera.aspect);
-      const fitMargin = 0.78;
-      const requiredDist = Math.max(52, dy / (tanV * fitMargin) + dz, dx / (tanH * fitMargin) + dz);
+      const fitMargin = 0.76;
+      const requiredDist = Math.max(54, dy / (tanV * fitMargin) + dz, dx / (tanH * fitMargin) + dz);
 
-      if (sep <= MAX_BOTH_FRAME_SPAN && requiredDist <= 420) {
+      if (sep <= MAX_BOTH_FRAME_SPAN && requiredDist <= 560) {
+        bothFitActive = true;
         desiredLook = poses[0].pos.clone().add(poses[1].pos).multiplyScalar(0.5);
+        // Subtle velocity anticipation at high playback speeds
+        if (this.playing && dt > 0 && this.speed > 1) {
+          desiredLook.addScaledVector(targetTan, Math.min(7, this.speed * 0.35));
+        }
         if (this._camSnapNext || dt <= 0) {
           this._camDistSmooth = requiredDist;
         } else {
-          this._camDistSmooth += (requiredDist - this._camDistSmooth) * (1 - Math.exp(-5 * dt));
+          const distRate = 5 + (this.speed - 1) * 1.2;
+          this._camDistSmooth += (requiredDist - this._camDistSmooth) * (1 - Math.exp(-distRate * dt));
           // Guarantee smoothing never lags tighter than the required fit
           if (this._camDistSmooth < requiredDist) this._camDistSmooth = requiredDist;
         }
@@ -1631,8 +2054,9 @@ export class SimViewController {
       const focus = poses[idx] || { pos: new THREE.Vector3(0, 0, 0), tan: new THREE.Vector3(0, 0, 1) };
       desiredLook = focus.pos.clone();
       camDist = 64;
+      const dirRate = 3.0 + (this.speed - 1) * 0.7;
       if (this._camSnapNext || dt <= 0) this._camDirSmooth.copy(focus.tan);
-      else this._camDirSmooth.lerp(focus.tan, 1 - Math.exp(-3.0 * dt)).normalize();
+      else this._camDirSmooth.lerp(focus.tan, 1 - Math.exp(-dirRate * dt)).normalize();
       desiredPos = new THREE.Vector3(
         desiredLook.x - this._camDirSmooth.x * camDist * 0.56,
         camDist * 1.12,
@@ -1645,11 +2069,29 @@ export class SimViewController {
       this._camLookTarget.copy(desiredLook);
       this._camSnapNext = false;
     } else {
-      const alpha = 1 - Math.exp(-7 * dt);
+      const trackRate = 7 + (this.speed - 1) * 1.8;
+      const alpha = 1 - Math.exp(-trackRate * dt);
       this.camera.position.lerp(desiredPos, alpha);
       this._camLookTarget.lerp(desiredLook, alpha);
     }
     this.camera.lookAt(this._camLookTarget);
+
+    // Camera-local fit clamp guarantee for Follow Both at 1x/4x/8x/16x in dashboard + theatre
+    if (bothFitActive && activeBackDir && poses[0] && poses[1]) {
+      this.camera.updateMatrixWorld();
+      const v0 = poses[0].pos.clone().project(this.camera);
+      const v1 = poses[1].pos.clone().project(this.camera);
+      const maxNDC = Math.max(Math.abs(v0.x), Math.abs(v0.y), Math.abs(v1.x), Math.abs(v1.y));
+      if (maxNDC > 0.84 || v0.z > 1 || v1.z > 1) {
+        this._camLookTarget.copy(desiredLook);
+        const curDist = this.camera.position.distanceTo(this._camLookTarget);
+        const clampedDist = Math.min(560, Math.max(camDist, curDist * (maxNDC / 0.80)));
+        this._camDistSmooth = clampedDist;
+        camDist = clampedDist;
+        this.camera.position.copy(this._camLookTarget).addScaledVector(activeBackDir, clampedDist);
+        this.camera.lookAt(this._camLookTarget);
+      }
+    }
 
     // Readable car scale proportional to camera distance
     const rawScale = this.cameraMode === 'overview'

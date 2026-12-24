@@ -225,6 +225,12 @@ export function renderDriverGrid({ els, loading = false }) {
   if (els.selectedDriversCount) els.selectedDriversCount.textContent = `${sel.size} selected`;
   if (els.compareFastestBtn) els.compareFastestBtn.disabled = loading || !hasDrivers;
   if (els.telemetryFastestCta) els.telemetryFastestCta.disabled = loading || !hasDrivers;
+  const simTheatreBtn = document.getElementById('sim-theatre-btn');
+  if (simTheatreBtn) {
+    const canTheatre = sel.size >= 2;
+    simTheatreBtn.disabled = !canTheatre;
+    simTheatreBtn.title = canTheatre ? 'Expand simulation to Theatre Mode' : 'Select 2 drivers to use Theatre Mode';
+  }
   if (loading) {
     els.driverGrid.innerHTML = '<div class="muted-text" style="grid-column:1/-1;padding:6px;">Loading drivers…</div>';
     return;

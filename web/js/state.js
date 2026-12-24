@@ -229,6 +229,8 @@ export class Store {
           patch.fuelCorrectionEnabled = true;
           patch.fuelEffect = Number(f.toFixed(3));
         }
+      } else {
+        warnings.push(`Invalid fuel "${params.get('fuel')}" in URL — using default ${DEFAULT_STATE.fuelEffect} s/lap.`);
       }
     }
 
@@ -241,6 +243,8 @@ export class Store {
       const p = Number.parseFloat(params.get('pit_loss'));
       if (Number.isFinite(p) && p >= 5 && p <= 60) {
         patch.pitLoss = Number(p.toFixed(1));
+      } else {
+        warnings.push(`Invalid pit_loss "${params.get('pit_loss')}" in URL — using default ${DEFAULT_STATE.pitLoss.toFixed(1)}s.`);
       }
     }
 

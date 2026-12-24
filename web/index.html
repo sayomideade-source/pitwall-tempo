@@ -64,7 +64,7 @@
 <div class="rail-inline-actions">
 <span class="rail-meta" id="selected-drivers-count">0 selected</span>
 <button type="button" class="btn-link" id="reset-drivers-btn" title="Select the 2 drivers with the fastest clean lap in this session">Top 2</button>
-<button type="button" class="btn-link" id="clear-drivers-btn">Clear</button>
+<button type="button" class="btn-link" id="clear-drivers-btn" title="Hold briefly to clear selected drivers">Clear (hold)</button>
 </div>
 </div>
 <div class="teammate-legend-hint" title="When two drivers from the same team are plotted, the 2nd car uses a dashed line so teammates stay distinguishable."><span class="line-sample solid"></span> 1st car in team <span class="line-sample dashed"></span> 2nd car (dashed)</div>
@@ -162,6 +162,7 @@
 </div>
 <div class="tel-hero-map tel-hero-map-clean">
 <div class="track-canvas-wrap track-canvas-hero"><canvas id="easy-track-map-canvas"></canvas></div>
+<p class="subtable-note track-dominance-gloss">Each of the 25 track segments is colored by whichever driver was fastest through that 4% slice of the lap.</p>
 <div class="track-dominance-legend" id="easy-track-dominance-legend"></div>
 </div>
 </div>
@@ -178,7 +179,7 @@
 <section class="workspace-section hidden" id="sim-workspace" aria-label="Circuit Simulation">
 <article class="panel sim-panel">
 <div class="panel-header">
-<div><h2 class="panel-title">Circuit Simulation</h2><p class="panel-subtitle" id="sim-subtitle">2023 Bahrain GP · ALO (1:36.331) vs SAI (1:37.130)</p></div>
+<div><h2 class="panel-title">Circuit Simulation</h2><p class="panel-subtitle" id="sim-subtitle">2023 Bahrain GP · ALO (1:36.331) vs SAI (1:37.130)</p><p class="sim-explainer">Compare two drivers side-by-side in 3D: <strong>Ghost Start</strong> aligns both cars at the line, while <strong>Race Clock</strong> shows their true on-track gap.</p></div>
 <div class="sim-controls" role="group" aria-label="Simulation Playback Controls">
 <div class="sim-cam-group" role="group" aria-label="Camera Mode">
 <button type="button" class="btn btn-secondary btn-sm sim-cam-btn active" id="sim-cam-car1" data-sim-cam="car1">Follow ALO</button>
@@ -382,7 +383,7 @@
 <div><h2 class="panel-title">Distance-Aligned Telemetry &amp; 25-Minisector Track Dominance Studio</h2><p class="panel-subtitle">7 synchronized channels (0%–100% lap distance) • High-DPI circuit dominance &amp; live playback</p></div>
 <div class="panel-header-actions">
 <button type="button" class="btn btn-accent btn-sm" id="telemetry-fastest-cta"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style="vertical-align:-1px;margin-right:4px"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span class="btn-label-text">Load Fastest Laps</span></button>
-<button type="button" class="btn btn-ghost btn-sm" id="telemetry-clear-btn">Clear Laps</button>
+<button type="button" class="btn btn-ghost btn-sm" id="telemetry-clear-btn" title="Hold briefly to clear loaded telemetry laps">Clear Laps (hold)</button>
 </div>
 </header>
 <div class="tel-hero-row">
@@ -426,6 +427,7 @@
 </section>
 <footer class="provenance-footer">
 <span><strong>Data &amp; Method:</strong> Live/historical timing, stints, and ~3.7 Hz car telemetry from <a href="https://openf1.org" target="_blank" rel="noopener">OpenF1 API</a> (2023–2026), interpolated to 250 normalized lap-distance points. Channels: Speed (km/h), Delta to Reference (s), Throttle (0-100%), Brake (ON/OFF), Gear (1-8), RPM, DRS (ON/OFF). All fuel adjustments and pit-payback estimates are non-official analytical models.</span>
+<span class="footer-credit">Built by <a href="https://github.com/sayomideade-source/pitwall-tempo" target="_blank" rel="noopener noreferrer">Samuel Adeyeye</a></span>
 </footer>
 </main>
 </div>

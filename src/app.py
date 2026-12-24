@@ -507,6 +507,22 @@ def _is_race_session(session_type: str, session_name: str) -> bool:
     return True
 
 
+def _classify_session(session_type: str, session_name: str) -> tuple[str, bool]:
+    """Return `(session_category, is_testing)` for a catalog session."""
+    s_type = (session_type or "").strip().lower()
+    s_name = (session_name or "").strip().lower()
+    is_testing = bool(re.match(r"^day\s*\d+$", s_name)) or "test" in s_name or "test" in s_type
+    if is_testing:
+        return "testing", True
+    if "qualifying" in s_name or "qualifying" in s_type or "shootout" in s_name:
+        return "qualifying", False
+    if "race" in s_type or "sprint" in s_type or s_name in {"race", "sprint"}:
+        return "race", False
+    if "practice" in s_type or "practice" in s_name:
+        return "practice", False
+    return s_type or "other", False
+
+
 def _compute_fastest_clean_summary(
     df_all: pd.DataFrame,
     selected_drivers_meta: list[dict[str, Any]],
@@ -667,11 +683,13 @@ def create_app(
                 country_name = str(sess.get("country_name") or "")
                 location = str(sess.get("location") or "")
                 circuit_short = str(sess.get("circuit_short_name") or "")
-                meeting_name = str(sess.get("meeting_name") or country_name)
+                raw_meeting_name = str(sess.get("meeting_name") or "").strip()
+                meeting_name = raw_meeting_name or country_name
                 event_slug = _slugify(circuit_short or country_name or location)
                 meetings[m_key] = {
                     "meeting_key": m_key,
                     "meeting_name": meeting_name,
+                    "_has_explicit_meeting_name": bool(raw_meeting_name),
                     "country_name": country_name,
                     "location": location,
                     "circuit_short_name": circuit_short,
@@ -681,11 +699,14 @@ def create_app(
                 }
             sess_name = str(sess.get("session_name") or "")
             sess_type = str(sess.get("session_type") or sess_name)
+            sess_category, sess_is_testing = _classify_session(sess_type, sess_name)
             meetings[m_key]["sessions"].append(
                 {
                     "session_key": int(sess["session_key"]),
                     "session_name": sess_name,
                     "session_type": sess_type,
+                    "session_category": sess_category,
+                    "is_testing": sess_is_testing,
                     "session_slug": _slugify(sess_name or sess_type),
                     "date_start": str(sess.get("date_start") or ""),
                 }
@@ -694,6 +715,17 @@ def create_app(
         events: list[dict[str, Any]] = []
         for event in meetings.values():
             event["sessions"].sort(key=lambda s: (s["date_start"], s["session_key"]))
+            has_explicit_name = bool(event.pop("_has_explicit_meeting_name", False))
+            ev_sessions = event["sessions"]
+            ev_is_testing = bool(ev_sessions) and all(s["is_testing"] for s in ev_sessions)
+            ev_has_race = any(s["session_category"] == "race" for s in ev_sessions)
+            event["is_testing"] = ev_is_testing
+            event["has_race"] = ev_has_race
+            if ev_is_testing:
+                if not has_explicit_name and event["meeting_name"]:
+                    event["meeting_name"] = f"{event['meeting_name']} Testing"
+                if event["event_slug"] and not event["event_slug"].endswith("-testing"):
+                    event["event_slug"] = f"{event['event_slug']}-testing"
             events.append(event)
 
         events.sort(
@@ -712,36 +744,49 @@ def create_app(
         if match_event is not None or match_session is not None:
             target_ev_slug = _slugify(match_event or "")
             target_sess_slug = _slugify(match_session or "")
-            matched_event = None
-            if target_ev_slug:
-                matched_event = next(
-                    (
-                        ev
-                        for ev in events
-                        if target_ev_slug
-                        in {
-                            ev["event_slug"],
-                            _slugify(ev["country_name"]),
-                            _slugify(ev["location"]),
-                            _slugify(ev["circuit_short_name"]),
-                            _slugify(ev["meeting_name"]),
-                        }
-                    ),
-                    None,
-                )
-            event_preserved = matched_event is not None
-            chosen_event = matched_event if matched_event is not None else (events[0] if events else None)
 
-            matched_sess = None
-            if chosen_event and target_sess_slug:
-                matched_sess = next(
+            def _find_matching_session(ev: dict[str, Any]) -> dict[str, Any] | None:
+                if not target_sess_slug:
+                    return None
+                return next(
                     (
                         s
-                        for s in chosen_event["sessions"]
-                        if target_sess_slug in {s["session_slug"], _slugify(s["session_name"]), _slugify(s["session_type"])}
+                        for s in ev["sessions"]
+                        if target_sess_slug
+                        in {s["session_slug"], _slugify(s["session_name"]), _slugify(s["session_type"])}
                     ),
                     None,
                 )
+
+            matched_event = None
+            if target_ev_slug:
+                candidates = [
+                    ev
+                    for ev in events
+                    if target_ev_slug
+                    in {
+                        ev["event_slug"],
+                        _slugify(ev["country_name"]),
+                        _slugify(ev["location"]),
+                        _slugify(ev["circuit_short_name"]),
+                        _slugify(ev["meeting_name"]),
+                    }
+                ]
+                if candidates:
+                    # Prefer GP/Race events over Testing when multiple meetings share a circuit/country.
+                    candidates.sort(
+                        key=lambda ev: (
+                            0 if _find_matching_session(ev) is not None else 1,
+                            1 if ev.get("is_testing") else 0,
+                            0 if ev.get("has_race") else 1,
+                        )
+                    )
+                    matched_event = candidates[0]
+            event_preserved = matched_event is not None
+            default_event = next((ev for ev in events if not ev.get("is_testing")), events[0] if events else None)
+            chosen_event = matched_event if matched_event is not None else default_event
+
+            matched_sess = _find_matching_session(chosen_event) if chosen_event else None
             session_preserved = event_preserved and (matched_sess is not None)
             chosen_sess = (
                 matched_sess
@@ -1093,6 +1138,115 @@ def create_app(
             content=sanitize_records({"session_key": int(session_key), **compared}),
             headers=api_cache_headers,
         )
+
+    @application.get("/api/sessions/{session_key}/lap-index")
+    def get_session_lap_index(
+        session_key: int = PathParam(..., ge=1),
+        drivers: str = Query(..., description="Comma-separated driver numbers (max 2), e.g. 14,55"),
+    ) -> JSONResponse:
+        driver_numbers = _parse_driver_numbers(drivers)
+        roster = _build_session_drivers(api_client, session_key)
+        roster_by_num = {int(d["driver_number"]): d for d in roster}
+        unknown_drivers = [d for d in driver_numbers if d not in roster_by_num]
+        if unknown_drivers:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unknown driver number(s) for session {session_key}: {', '.join(map(str, unknown_drivers))}",
+            )
+
+        session_meta = _get_session_meta(api_client, session_key)
+        session_type = str(session_meta.get("session_type") or session_meta.get("session_name") or "Race")
+        race_control = api_client.get_race_control(session_key) or []
+
+        total_laps = 0
+        laps_by_drv: dict[int, dict[int, dict[str, Any]]] = {}
+        stints_by_drv: dict[int, list[dict[str, Any]]] = {}
+
+        for drv_num in driver_numbers:
+            drv_laps = api_client.get_laps(session_key, drv_num) or []
+            stints_by_drv[drv_num] = api_client.get_stints(session_key, drv_num) or []
+            drv_map: dict[int, dict[str, Any]] = {}
+            for row in drv_laps:
+                raw_lap_num = row.get("lap_number")
+                if raw_lap_num is None:
+                    continue
+                lap_num = int(raw_lap_num)
+                if lap_num >= 1:
+                    drv_map[lap_num] = row
+                    total_laps = max(total_laps, lap_num)
+            laps_by_drv[drv_num] = drv_map
+
+        laps_out: list[dict[str, Any]] = []
+        for lap_num in range(1, total_laps + 1):
+            rc_flags = get_race_control_lap_flags(race_control, lap_num, driver_numbers)
+            any_pit = False
+            any_missing_telemetry = False
+            any_deleted = bool(rc_flags["deleted"])
+            driver_entries: list[dict[str, Any]] = []
+            valid_times: list[float] = []
+
+            for drv_num in driver_numbers:
+                lap_entry = laps_by_drv[drv_num].get(lap_num)
+                stint_info = _resolve_stint_for_lap(stints_by_drv[drv_num], lap_num)
+
+                if lap_entry is not None and (
+                    bool(lap_entry.get("is_pit_out_lap"))
+                    or bool(lap_entry.get("is_pit_in_lap"))
+                    or stint_info["is_pit_in"]
+                    or stint_info["is_pit_out"]
+                ):
+                    any_pit = True
+
+                if lap_entry is not None and bool(lap_entry.get("is_deleted")):
+                    any_deleted = True
+
+                lap_time: float | None = None
+                if lap_entry is not None:
+                    lap_duration_raw = lap_entry.get("lap_duration")
+                    if lap_duration_raw is not None:
+                        try:
+                            parsed_dur = float(lap_duration_raw)
+                            if not math.isnan(parsed_dur) and not math.isinf(parsed_dur) and parsed_dur > 0.0:
+                                lap_time = round(parsed_dur, 3)
+                        except (TypeError, ValueError):
+                            lap_time = None
+
+                drv_missing = lap_entry is None or lap_time is None
+                if drv_missing or not lap_entry.get("date_start"):
+                    any_missing_telemetry = True
+                if lap_time is not None:
+                    valid_times.append(lap_time)
+
+                driver_entries.append(
+                    {
+                        "number": int(drv_num),
+                        "lap_time": lap_time,
+                        "missing": drv_missing,
+                    }
+                )
+
+            duration_s = round(max(valid_times), 3) if valid_times else 0.0
+            laps_out.append(
+                {
+                    "lap": lap_num,
+                    "duration_s": duration_s,
+                    "flags": {
+                        "pit": any_pit,
+                        "safety_car": bool(rc_flags["safety_car"]),
+                        "vsc": bool(rc_flags["vsc"]),
+                        "deleted": any_deleted,
+                        "missing_telemetry": any_missing_telemetry,
+                    },
+                    "drivers": driver_entries,
+                }
+            )
+
+        payload = {
+            "total_laps": int(total_laps),
+            "session_type": session_type,
+            "laps": laps_out,
+        }
+        return JSONResponse(content=sanitize_records(payload), headers=api_cache_headers)
 
     @application.get("/api/sessions/{session_key}/lap-replay")
     def get_session_lap_replay(

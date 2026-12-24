@@ -723,4 +723,174 @@ def test_lap_replay_contract_flags_and_missing_telemetry():
     assert pia_l11["samples"] == []
 
 
+def test_lap_index_contract_durations_flags_missing_and_guards():
+    class IndexStub(StubOpenF1Client):
+        def get_session_by_key(self, session_key: int):
+            return {"session_key": session_key, "session_type": "Race", "session_name": "Race"}
+
+        def get_race_control(self, session_key: int):
+            return [
+                {"lap_number": 5, "category": "SafetyCar", "message": "VIRTUAL SAFETY CAR DEPLOYED"},
+                {"lap_number": 5, "category": "SafetyCar", "message": "VIRTUAL SAFETY CAR ENDING"},
+                {"lap_number": 8, "category": "SafetyCar", "message": "SAFETY CAR DEPLOYED"},
+                {"lap_number": 9, "category": "SafetyCar", "message": "SAFETY CAR IN THIS LAP"},
+                {"lap_number": 10, "category": "Other", "driver_number": 4, "message": "CAR 4 (NOR) TIME 1:35.000 DELETED - TRACK LIMITS"},
+            ]
+
+    client = TestClient(create_app(IndexStub()))
+    res = client.get("/api/sessions/7953/lap-index?drivers=4,81")
+    assert res.status_code == 200
+    assert res.headers.get("cache-control") == "public, s-maxage=3600, stale-while-revalidate=86400"
+    body = res.json()
+    assert body["total_laps"] == 11
+    assert body["session_type"] == "Race"
+    assert len(body["laps"]) == 11
+
+    # Lap 2: duration_s = max(96.42, 96.67) = 96.67
+    lap2 = body["laps"][1]
+    assert lap2["lap"] == 2
+    assert lap2["duration_s"] == 96.67
+    assert lap2["flags"] == {
+        "pit": False,
+        "safety_car": False,
+        "vsc": False,
+        "deleted": False,
+        "missing_telemetry": False,
+    }
+    assert lap2["drivers"] == [
+        {"number": 4, "lap_time": 96.42, "missing": False},
+        {"number": 81, "lap_time": 96.67, "missing": False},
+    ]
+
+    # VSC (lap 5), Pit (lap 6 & 7), SC (lap 8 & 9), Deleted (lap 10)
+    assert body["laps"][4]["flags"]["vsc"] is True
+    assert body["laps"][5]["flags"]["pit"] is True
+    assert body["laps"][7]["flags"]["safety_car"] is True
+    assert body["laps"][9]["flags"]["deleted"] is True
+
+    # Lap 11: driver 81 has missing lap_duration -> missing=True, missing_telemetry=True, duration_s uses driver 4
+    lap11 = body["laps"][10]
+    assert lap11["lap"] == 11
+    assert lap11["flags"]["missing_telemetry"] is True
+    assert lap11["duration_s"] == 95.16
+    assert lap11["drivers"] == [
+        {"number": 4, "lap_time": 95.16, "missing": False},
+        {"number": 81, "lap_time": None, "missing": True},
+    ]
+
+    # >2 drivers rejected with 400 JSON
+    r_3drv = client.get("/api/sessions/7953/lap-index?drivers=4,81,14")
+    assert r_3drv.status_code == 400
+    assert "2 drivers" in r_3drv.json()["detail"]
+
+    # Invalid driver / session guards
+    assert client.get("/api/sessions/7953/lap-index?drivers=").status_code == 400
+    assert client.get("/api/sessions/7953/lap-index?drivers=abc").status_code == 400
+    assert client.get("/api/sessions/7953/lap-index?drivers=4,99").status_code == 400
+    assert client.get("/api/sessions/0/lap-index?drivers=4,81").status_code == 422
+    assert client.get("/api/sessions/abc/lap-index?drivers=4,81").status_code == 422
+
+    class EmptySessionStub(StubOpenF1Client):
+        def get_drivers(self, session_key: int):
+            return []
+
+    empty_client = TestClient(create_app(EmptySessionStub()))
+    assert empty_client.get("/api/sessions/999999/lap-index?drivers=4,81").status_code == 400
+
+
+def test_catalog_distinguishes_testing_and_picks_2025_bahrain_race():
+    class Bahrain2025Stub(StubOpenF1Client):
+        def get_sessions_for_year(self, year: int):
+            return [
+                {
+                    "meeting_key": 1253,
+                    "meeting_name": None,
+                    "country_name": "Bahrain",
+                    "location": "Sakhir",
+                    "circuit_short_name": "Sakhir",
+                    "session_key": 9683,
+                    "session_name": "Day 1",
+                    "session_type": "Practice",
+                    "date_start": "2025-02-26T07:00:00+00:00",
+                },
+                {
+                    "meeting_key": 1253,
+                    "meeting_name": None,
+                    "country_name": "Bahrain",
+                    "location": "Sakhir",
+                    "circuit_short_name": "Sakhir",
+                    "session_key": 9685,
+                    "session_name": "Day 3",
+                    "session_type": "Practice",
+                    "date_start": "2025-02-28T07:00:00+00:00",
+                },
+                {
+                    "meeting_key": 1257,
+                    "meeting_name": None,
+                    "country_name": "Bahrain",
+                    "location": "Sakhir",
+                    "circuit_short_name": "Sakhir",
+                    "session_key": 10007,
+                    "session_name": "Practice 1",
+                    "session_type": "Practice",
+                    "date_start": "2025-04-11T11:30:00+00:00",
+                },
+                {
+                    "meeting_key": 1257,
+                    "meeting_name": None,
+                    "country_name": "Bahrain",
+                    "location": "Sakhir",
+                    "circuit_short_name": "Sakhir",
+                    "session_key": 10010,
+                    "session_name": "Qualifying",
+                    "session_type": "Qualifying",
+                    "date_start": "2025-04-12T16:00:00+00:00",
+                },
+                {
+                    "meeting_key": 1257,
+                    "meeting_name": None,
+                    "country_name": "Bahrain",
+                    "location": "Sakhir",
+                    "circuit_short_name": "Sakhir",
+                    "session_key": 10014,
+                    "session_name": "Race",
+                    "session_type": "Race",
+                    "date_start": "2025-04-13T15:00:00+00:00",
+                },
+            ]
+
+    client = TestClient(create_app(Bahrain2025Stub()))
+
+    # Catalog distinguishes Testing vs Race weekend
+    r_cat = client.get("/api/catalog?year=2025&match_event=sakhir&match_session=race")
+    assert r_cat.status_code == 200
+    body = r_cat.json()
+    ev_by_key = {ev["meeting_key"]: ev for ev in body["events"]}
+    assert ev_by_key[1253]["is_testing"] is True
+    assert ev_by_key[1253]["has_race"] is False
+    assert ev_by_key[1253]["meeting_name"] == "Bahrain Testing"
+    assert ev_by_key[1253]["event_slug"] == "sakhir-testing"
+    assert ev_by_key[1253]["sessions"][0]["session_category"] == "testing"
+
+    assert ev_by_key[1257]["is_testing"] is False
+    assert ev_by_key[1257]["has_race"] is True
+    assert ev_by_key[1257]["meeting_name"] == "Bahrain"
+    assert ev_by_key[1257]["event_slug"] == "sakhir"
+    assert [s["session_category"] for s in ev_by_key[1257]["sessions"]] == ["practice", "qualifying", "race"]
+
+    # Resolution picks real 2025 Bahrain Race (10014), never Testing (9685)
+    assert body["resolution"]["matched_meeting_key"] == 1257
+    assert body["resolution"]["matched_session_key"] == 10014
+    assert body["resolution"]["event_preserved"] is True
+    assert body["resolution"]["session_preserved"] is True
+    assert body["resolution"]["fallback_reason"] is None
+
+    # Country-name match ("bahrain") also picks real Race (10014), never Testing
+    r_country = client.get("/api/catalog?year=2025&match_event=bahrain&match_session=race")
+    assert r_country.status_code == 200
+    assert r_country.json()["resolution"]["matched_meeting_key"] == 1257
+    assert r_country.json()["resolution"]["matched_session_key"] == 10014
+
+
+
 

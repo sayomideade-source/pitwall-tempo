@@ -85,6 +85,7 @@ export class TelemetryStudioController {
     const selectedDrivers = store.state.selectedDrivers;
     if (!laps.length || !selectedDrivers.length) {
       this.clearComparison();
+      this.setStatus(selectedDrivers.length ? 'Ready' : 'Select drivers', false);
       if (scroll) this.showToast('Select at least one driver first');
       return;
     }
@@ -103,6 +104,7 @@ export class TelemetryStudioController {
 
     if (!tokens.length) {
       this.clearComparison();
+      this.setStatus('Ready', false);
       if (scroll) this.showToast('No valid timed laps found for selected drivers');
       return;
     }
@@ -179,6 +181,10 @@ export class TelemetryStudioController {
     for (const ctrl of controls) {
       if (ctrl) ctrl.disabled = !hasLaps;
     }
+    const curSpeed = Number(store.state.playback.speed || 1);
+    for (const sBtn of this.els.speedBtns || []) {
+      sBtn.classList.toggle('active', Number.parseFloat(sBtn.dataset.speed) === curSpeed);
+    }
 
     if (!hasLaps) {
       store.state.playback.distancePct = 0;
@@ -199,7 +205,7 @@ export class TelemetryStudioController {
             : '<div class="telemetry-empty-prompt"><span>Select at least one driver in the left panel to compare fastest laps.</span></div>';
         });
       }
-      if (this.els.easyLapSummaryChip) this.els.easyLapSummaryChip.textContent = 'No laps loaded';
+      if (this.els.easyLapSummaryChip) this.els.easyLapSummaryChip.textContent = hasDrivers ? 'No laps loaded' : 'No drivers selected';
       if (this.els.advLapCountPill) this.els.advLapCountPill.textContent = '0 laps';
     } else {
       const refId = telemetry.reference_lap_id;
@@ -285,8 +291,17 @@ export class TelemetryStudioController {
   updateReadout(pct) {
     const laps = store.state.telemetry?.laps || [];
     if (!laps.length) {
-      if (this.els.playbackLiveReadout) this.els.playbackLiveReadout.innerHTML = '<span class="muted-text">Scrub or press Play to inspect live telemetry channels</span>';
-      if (this.els.easyLiveReadout) this.els.easyLiveReadout.innerHTML = '<span class="muted-text">Press Play or drag slider to compare speed</span>';
+      const hasDrivers = store.state.selectedDrivers.length > 0;
+      if (this.els.playbackLiveReadout) {
+        this.els.playbackLiveReadout.innerHTML = hasDrivers
+          ? '<span class="muted-text">Scrub or press Play to inspect live telemetry channels</span>'
+          : '<span class="muted-text">Select at least one driver to inspect live telemetry</span>';
+      }
+      if (this.els.easyLiveReadout) {
+        this.els.easyLiveReadout.innerHTML = hasDrivers
+          ? '<span class="muted-text">Press Play or drag slider to compare speed</span>'
+          : '<span class="muted-text">Select at least one driver to compare speed</span>';
+      }
       return;
     }
 
