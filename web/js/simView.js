@@ -1297,9 +1297,9 @@ export class SimViewController {
   pause() {
     this.playing = false;
     const maxTime = this._getSimDuration();
-    if (this.playBtn) {
-      this.playBtn.textContent = this.elapsedSec >= maxTime && this._session ? 'Replay' : 'Play';
-    }
+    const label = this.elapsedSec >= maxTime && this._session ? 'Replay' : 'Play';
+    if (this.playBtn) this.playBtn.textContent = label;
+    if (this.thPlayBtn) this.thPlayBtn.textContent = label;
     if (this._rafId !== null) {
       window.cancelAnimationFrame(this._rafId);
       this._rafId = null;
@@ -1589,23 +1589,43 @@ export class SimViewController {
       camDist = fitDist;
     } else if (this.cameraMode === 'both' && poses[0] && poses[1]) {
       const sep = poses[0].pos.distanceTo(poses[1].pos);
-      if (sep <= MAX_BOTH_FRAME_SPAN) {
-        desiredLook = poses[0].pos.clone().add(poses[1].pos).multiplyScalar(0.5);
-        camDist = Math.max(42, Math.min(220, sep * 0.85 + 38));
-      } else {
-        // Large real gap: focus on leading car honestly without shrinking to dots
-        const leadIdx = t1 >= t2 ? 0 : 1;
-        desiredLook = poses[leadIdx].pos.clone();
-        camDist = 76;
-      }
       const targetTan = poses[0].tan;
       if (this._camSnapNext || dt <= 0) this._camDirSmooth.copy(targetTan);
       else this._camDirSmooth.lerp(targetTan, 1 - Math.exp(-2.2 * dt)).normalize();
-      desiredPos = new THREE.Vector3(
-        desiredLook.x - this._camDirSmooth.x * camDist * 0.52,
-        camDist * 0.92,
-        desiredLook.z - this._camDirSmooth.z * camDist * 0.52,
-      );
+
+      const backDir = new THREE.Vector3(-this._camDirSmooth.x * 0.52, 0.92, -this._camDirSmooth.z * 0.52).normalize();
+      const worldUp = new THREE.Vector3(0, 1, 0);
+      const camRight = new THREE.Vector3().crossVectors(worldUp, backDir).normalize();
+      const camUp = new THREE.Vector3().crossVectors(backDir, camRight).normalize();
+
+      const halfVec = poses[1].pos.clone().sub(poses[0].pos).multiplyScalar(0.5);
+      const carMargin = 14;
+      const dx = Math.abs(halfVec.dot(camRight)) + carMargin;
+      const dy = Math.abs(halfVec.dot(camUp)) + carMargin;
+      const dz = Math.abs(halfVec.dot(backDir));
+      const tanV = Math.tan(THREE.MathUtils.degToRad(CAM_FOV) * 0.5);
+      const tanH = tanV * Math.max(0.5, this.camera.aspect);
+      const fitMargin = 0.78;
+      const requiredDist = Math.max(52, dy / (tanV * fitMargin) + dz, dx / (tanH * fitMargin) + dz);
+
+      if (sep <= MAX_BOTH_FRAME_SPAN && requiredDist <= 420) {
+        desiredLook = poses[0].pos.clone().add(poses[1].pos).multiplyScalar(0.5);
+        if (this._camSnapNext || dt <= 0) {
+          this._camDistSmooth = requiredDist;
+        } else {
+          this._camDistSmooth += (requiredDist - this._camDistSmooth) * (1 - Math.exp(-5 * dt));
+          // Guarantee smoothing never lags tighter than the required fit
+          if (this._camDistSmooth < requiredDist) this._camDistSmooth = requiredDist;
+        }
+        camDist = this._camDistSmooth;
+      } else {
+        // Large real gap beyond framing cap: focus on leading car honestly
+        const leadIdx = t1 >= t2 ? 0 : 1;
+        desiredLook = poses[leadIdx].pos.clone();
+        camDist = 76;
+        this._camDistSmooth = camDist;
+      }
+      desiredPos = desiredLook.clone().addScaledVector(backDir, camDist);
     } else {
       const idx = this.cameraMode === 'car2' && poses[1] ? 1 : (poses[0] ? 0 : 1);
       const focus = poses[idx] || { pos: new THREE.Vector3(0, 0, 0), tan: new THREE.Vector3(0, 0, 1) };
