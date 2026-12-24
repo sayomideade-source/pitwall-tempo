@@ -945,7 +945,9 @@ export class SimViewController {
       return this._inflightLaps.get(key);
     }
     const { sessionKey, selectedDrivers } = store.state;
-    const promise = fetchLapReplay(sessionKey, selectedDrivers.slice(0, 2), lap, signal)
+    // Shared promise must not be bound to a single caller's abort signal,
+    // otherwise a newer caller calling _fetchAbort.abort() poisons the shared promise.
+    const promise = fetchLapReplay(sessionKey, selectedDrivers.slice(0, 2), lap)
       .then((data) => {
         const built = buildLapReplaySession(data);
         this._setCachedLap(lap, built);
@@ -988,7 +990,13 @@ export class SimViewController {
       }
       this.draw(0);
     } catch (err) {
-      if (err?.name === 'AbortError') return;
+      if (err?.name === 'AbortError') {
+        if (this._fetchAbort === ctrl) {
+          this._loadingLap = false;
+          this._applySession();
+        }
+        return;
+      }
       this._lapIndexError = err?.message || 'Lap index unavailable';
       this._updateFlagsBanner();
     }
@@ -1265,7 +1273,13 @@ export class SimViewController {
       this._prefetchNextLaps();
       if (keepPlaying && !this.playing) this.play();
     } catch (err) {
-      if (err?.name === 'AbortError') return;
+      if (err?.name === 'AbortError') {
+        if (this._fetchAbort === ctrl) {
+          this._loadingLap = false;
+          this._applySession();
+        }
+        return;
+      }
       this._loadingLap = false;
       this._fetchError = err?.message || 'Failed to load lap replay';
       this._session = null;
@@ -1345,6 +1359,11 @@ export class SimViewController {
     const hasTwo = this._hasTwoDrivers();
     this._setControlsEnabled(hasTwo);
     if (!hasTwo) {
+      this._fetchAbort?.abort();
+      this._loadingLap = false;
+      this._lapIndexError = null;
+      this._fetchError = null;
+      this._session = null;
       if (this.subtitleEl) this.subtitleEl.textContent = message;
       if (this.lapReadout) this.lapReadout.textContent = '—';
       if (this.gapReadout) this.gapReadout.textContent = '—';
@@ -1360,6 +1379,8 @@ export class SimViewController {
           const footer = els.card.querySelectorAll('.sim-car-meta span, .sim-compound, .sim-lap-time');
           footer.forEach((sp) => { sp.textContent = '—'; });
         }
+        if (els.compound) els.compound.textContent = '—';
+        if (els.lapTimeEl) els.lapTimeEl.textContent = 'Lap: —';
         if (els.dot) els.dot.style.background = '#64748b';
         if (els.name) els.name.textContent = `Driver ${idx + 1}`;
         if (els.sector) els.sector.textContent = '—';
@@ -1389,6 +1410,10 @@ export class SimViewController {
 
   _updateFlagsBanner() {
     if (!this.flagsBannerEl) return;
+    if (!this._hasTwoDrivers()) {
+      this.flagsBannerEl.innerHTML = '';
+      return;
+    }
     const pills = [];
     if (this._loadingLap) {
       pills.push(`<span class="sim-status-pill">Loading Lap ${this.selectedLap}…</span>`);
@@ -1792,7 +1817,9 @@ export class SimViewController {
     if (this.thDriversEl) this.thDriversEl.textContent = `${d1.code} vs ${d2.code}`;
     if (this.thGapEl) this.thGapEl.textContent = gapText;
     const atFinish = clampedElapsed >= maxTime && (!this.continuous || this.selectedLap >= this.totalLaps);
-    if (this.thPlayBtn) this.thPlayBtn.textContent = this.playing ? 'Pause' : (atFinish ? 'Replay' : 'Play');
+    const playLabel = this.playing ? 'Pause' : (atFinish ? 'Replay' : 'Play');
+    if (this.playBtn) this.playBtn.textContent = playLabel;
+    if (this.thPlayBtn) this.thPlayBtn.textContent = playLabel;
     if (this.thSpeedBtn) this.thSpeedBtn.textContent = `${this.speed}x`;
     if (this.thSyncBtn) this.thSyncBtn.textContent = this.syncMode === 'race' ? 'Race Clock' : 'Ghost Start';
     this._syncContinuousButtons();
@@ -1827,7 +1854,9 @@ export class SimViewController {
       if (els.throttleVal || els.throttleBar) {
         const tv = samp?.throttle;
         if (tv !== null && tv !== undefined) {
-          const clamped = Math.max(0, Math.min(100, Math.round(tv)));
+          const clamped = (this.elapsedSec === 0 && (samp?.speed ?? 0) < 0.5)
+            ? 0
+            : Math.max(0, Math.min(100, Math.round(tv)));
           if (els.throttleVal) els.throttleVal.textContent = `${clamped}%`;
           if (els.throttleBar) els.throttleBar.style.width = `${clamped}%`;
         } else {
@@ -1967,14 +1996,24 @@ export class SimViewController {
     // Smooth lateral separation when cars are within proximity (no longitudinal snap at t=0)
     const offsets = [new THREE.Vector3(), new THREE.Vector3()];
     if (rawPoses[0] && rawPoses[1]) {
-      const dist = rawPoses[0].pos.distanceTo(rawPoses[1].pos);
-      if (dist < 5.2) {
-        const sep = (5.2 - dist) / 5.2;
-        const tAvg = rawPoses[0].tan;
-        const nx = -tAvg.z;
-        const nz = tAvg.x;
-        offsets[0].set(-nx * 1.65 * sep, 0, -nz * 1.65 * sep);
-        offsets[1].set(nx * 1.65 * sep, 0, nz * 1.65 * sep);
+      const tAvg = rawPoses[0].tan;
+      const nx = -tAvg.z;
+      const nz = tAvg.x;
+      if (this.syncMode === 'ghost' && this.elapsedSec < 1.5) {
+        // Ghost Start: launch visibly side-by-side at the line, blend smoothly to true positions
+        const blend = Math.max(0, Math.min(1, this.elapsedSec / 1.5));
+        const mid = rawPoses[0].pos.clone().add(rawPoses[1].pos).multiplyScalar(0.5);
+        const side0 = mid.clone().addScaledVector(new THREE.Vector3(nx, 0, nz), -2.45);
+        const side1 = mid.clone().addScaledVector(new THREE.Vector3(nx, 0, nz), 2.45);
+        rawPoses[0].pos.lerpVectors(side0, rawPoses[0].pos, blend);
+        rawPoses[1].pos.lerpVectors(side1, rawPoses[1].pos, blend);
+      } else {
+        const dist = rawPoses[0].pos.distanceTo(rawPoses[1].pos);
+        if (dist < 6.4) {
+          const sep = (6.4 - dist) / 6.4;
+          offsets[0].set(-nx * 2.45 * sep, 0, -nz * 2.45 * sep);
+          offsets[1].set(nx * 2.45 * sep, 0, nz * 2.45 * sep);
+        }
       }
     }
 
