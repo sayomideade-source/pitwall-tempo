@@ -479,6 +479,8 @@ export class SimViewController {
     this.continuous = savedCont === null ? true : savedCont === '1';
     this.selectedLap = 1;
     this.totalLaps = 1;
+    this.sessionTotalLaps = null;
+    this.totalLapsSource = null;
     this.cameraMode = 'both'; // 'both' | 'car1' | 'car2' | 'overview'
     this.speed = 1;
     this.playing = false;
@@ -570,7 +572,7 @@ export class SimViewController {
         }
         #sim-workspace .sim-scrubber-bar { position: relative; display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 8px 10px; background: #222222; border: 1px solid #303030; border-radius: 4px; }
         #sim-workspace .sim-scrubber-track-wrap { position: relative; flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 3px; min-width: 0; }
-        #sim-workspace .sim-scrubber-marker-strip { position: relative; height: 22px; margin: 0 7px; pointer-events: auto; z-index: 4; }
+        #sim-workspace .sim-scrubber-marker-strip { position: relative; height: 32px; margin: 0 7px; pointer-events: auto; z-index: 4; }
         #sim-workspace .sim-scrubber-marker-strip:empty { display: none; }
         #sim-workspace .sim-scrubber-rail-wrap { position: relative; height: 18px; width: 100%; display: flex; align-items: center; }
         #sim-workspace .sim-scrubber-input { position: relative; z-index: 3; width: 100%; margin: 0; accent-color: #da291c; cursor: pointer; height: 6px; background: transparent; }
@@ -583,11 +585,17 @@ export class SimViewController {
         #sim-workspace .sim-scrubber-span-btn.is-vsc { border-color: rgba(249, 115, 22, 0.8); background: rgba(249, 115, 22, 0.28); }
         #sim-workspace .sim-scrubber-span-btn:hover,
         #sim-workspace .sim-scrubber-span-btn:focus-visible { filter: brightness(1.25); outline: 2px solid #fde047; outline-offset: 1px; z-index: 6; }
-        #sim-workspace .sim-scrubber-marker { position: absolute; top: 50%; transform: translate(-50%, -50%); pointer-events: auto; z-index: 5; width: 20px; height: 20px; padding: 0; border-radius: 4px; border: 1px solid #444444; background: #181818; color: #f8fafc; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65); transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease; }
+        #sim-workspace .sim-scrubber-marker { position: absolute; top: 1px; transform: translateX(-50%); pointer-events: auto; z-index: 5; width: 20px; height: 20px; padding: 0; border-radius: 4px; border: 1px solid #444444; background: #181818; color: #f8fafc; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65); transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease; }
+        #sim-workspace .sim-scrubber-marker.is-cluster { width: auto; min-width: 22px; padding: 0 5px; font-family: var(--font-mono); font-size: 10px; font-weight: 700; gap: 3px; border-color: #f59e0b; color: #fde68a; }
+        @media (max-width: 640px) {
+          #sim-workspace .sim-scrubber-marker-strip { height: 36px; }
+          #sim-workspace .sim-scrubber-marker { width: 24px; height: 24px; }
+          #sim-workspace .sim-scrubber-marker.is-cluster { min-width: 26px; height: 24px; }
+        }
         #sim-workspace .sim-scrubber-marker.is-pit { border-color: #38bdf8; color: #7dd3fc; }
         #sim-workspace .sim-scrubber-marker.is-flag { border-color: #da291c; color: #fca5a5; }
         #sim-workspace .sim-scrubber-marker:hover,
-        #sim-workspace .sim-scrubber-marker:focus-visible { transform: translate(-50%, -50%) scale(1.16); border-color: #ffffff; outline: 2px solid #da291c; outline-offset: 2px; z-index: 7; }
+        #sim-workspace .sim-scrubber-marker:focus-visible { transform: translateX(-50%) scale(1.14); border-color: #ffffff; outline: 2px solid #da291c; outline-offset: 2px; z-index: 7; }
         #sim-workspace .sim-scrubber-tooltip { position: absolute; top: calc(100% + 8px); bottom: auto; left: 50%; transform: translateX(-50%) translateY(-4px); opacity: 0; pointer-events: none; z-index: 40; min-width: 190px; max-width: 280px; padding: 8px 10px; border-radius: 4px; background: rgba(24, 24, 24, 0.96); border: 1px solid #383838; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6); transition: opacity 160ms ease, transform 160ms ease; }
         #sim-workspace .sim-th-scrubber-bar .sim-scrubber-tooltip { top: auto; bottom: calc(100% + 8px); transform: translateX(-50%) translateY(4px); }
         #sim-workspace .sim-scrubber-tooltip.is-visible { opacity: 1; transform: translateX(-50%) translateY(0); }
@@ -779,6 +787,7 @@ export class SimViewController {
           <span class="sim-theatre-lap" id="sim-theatre-lap">LAP —</span>
           <span class="sim-theatre-drivers" id="sim-theatre-drivers">— vs —</span>
           <span class="sim-theatre-gap" id="sim-theatre-gap">—</span>
+          <span class="sim-theatre-note hidden" id="sim-theatre-note"></span>
         </div>
         <div class="sim-theatre-actions">
           <button type="button" class="btn btn-primary btn-sm" id="sim-th-play">Play</button>
@@ -834,6 +843,9 @@ export class SimViewController {
         .sim-theatre-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-family: var(--font-mono); font-size: 12px; }
         .sim-theatre-lap { font-weight: 800; color: #da291c; }
         .sim-theatre-gap { font-weight: 700; color: #22d3ee; }
+        .sim-theatre-note { font-size: 11px; font-weight: 600; color: #fbbf24; padding: 2px 7px; border-radius: 4px; background: rgba(251, 191, 36, 0.14); border: 1px solid rgba(251, 191, 36, 0.35); }
+        .sim-theatre-note.is-info { color: #cbd5e1; background: rgba(148, 163, 184, 0.14); border-color: rgba(148, 163, 184, 0.32); }
+        .sim-theatre-note.hidden { display: none !important; }
         .sim-theatre-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
         .sim-theatre-status {
           position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
@@ -860,6 +872,7 @@ export class SimViewController {
     this.thLapEl = document.getElementById('sim-theatre-lap');
     this.thDriversEl = document.getElementById('sim-theatre-drivers');
     this.thGapEl = document.getElementById('sim-theatre-gap');
+    this.thNoteEl = document.getElementById('sim-theatre-note');
     this.thPlayBtn = document.getElementById('sim-th-play');
     this.thSpeedBtn = document.getElementById('sim-th-speed');
     this.thSyncBtn = document.getElementById('sim-th-sync');
@@ -1048,13 +1061,17 @@ export class SimViewController {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && this.playing) this.pause();
     });
-    window.addEventListener('resize', () => {
-      if (store.state.viewMode === 'sim') this.draw(0);
-    });
+    const onResize = () => {
+      if (store.state.viewMode !== 'sim') return;
+      this.draw(0);
+      const curW = this.scrubberMarkersEl?.clientWidth || this.thScrubberMarkersEl?.clientWidth || 0;
+      if (curW > 0 && curW !== this._lastScrubberWidth) {
+        this._renderScrubberEvents();
+      }
+    };
+    window.addEventListener('resize', onResize);
     if (typeof window.ResizeObserver === 'function' && this.canvasWrap) {
-      this._resizeObserver = new window.ResizeObserver(() => {
-        if (store.state.viewMode === 'sim') this.draw(0);
-      });
+      this._resizeObserver = new window.ResizeObserver(onResize);
       this._resizeObserver.observe(this.canvasWrap);
     }
   }
@@ -1196,6 +1213,13 @@ export class SimViewController {
     const promise = fetchLapReplay(sessionKey, selectedDrivers.slice(0, 2), lap)
       .then((data) => {
         const built = buildLapReplaySession(data);
+        const cmpTotal = Number(data?.comparison_total_laps);
+        const sessTotal = Number(data?.session_total_laps);
+        const src = data?.total_laps_source || null;
+        built.comparisonTotalLaps = Number.isFinite(cmpTotal) && cmpTotal > 0 ? cmpTotal : built.totalLaps;
+        built.sessionTotalLaps = Number.isFinite(sessTotal) && sessTotal > 0 ? sessTotal : null;
+        built.totalLapsSource = src;
+        built.totalLaps = built.comparisonTotalLaps || built.totalLaps;
         this._setCachedLap(lap, built);
         return built;
       })
@@ -1229,14 +1253,17 @@ export class SimViewController {
     try {
       const raw = await fetchLapIndex(sessionKey, selectedDrivers.slice(0, 2), ctrl.signal);
       if (ctrl.signal.aborted) return;
+      this._lapIndexError = null;
       this._lapTimeline = buildLapIndexTimeline(raw);
       this._lapEvents = Array.isArray(raw?.events) ? raw.events : [];
+      this._syncLapTotalsFromSource(raw);
       if (this._lapTimeline.totalLaps > 0) {
         this.totalLaps = this._lapTimeline.totalLaps;
         this._updateLapDropdown();
       }
       this._renderScrubberEvents();
       this._updateLowerThirdBanner();
+      this._updateFlagsBanner();
       this.draw(0);
     } catch (err) {
       if (err?.name === 'AbortError') {
@@ -1358,25 +1385,159 @@ export class SimViewController {
     return st.includes('qualifying') || st.includes('shootout') || st.includes('practice');
   }
 
+  _syncLapTotalsFromSource(src) {
+    if (!src) return;
+    const cmp = Number(src.comparison_total_laps ?? src.comparisonTotalLaps);
+    const sess = Number(src.session_total_laps ?? src.sessionTotalLaps);
+    const source = src.total_laps_source ?? src.totalLapsSource ?? null;
+    const fallbackTot = Number(src.total_laps ?? src.totalLaps);
+    if (Number.isFinite(cmp) && cmp >= 0) {
+      this.totalLaps = cmp;
+    } else if (Number.isFinite(fallbackTot) && fallbackTot >= 0 && source !== 'session') {
+      this.totalLaps = fallbackTot;
+    }
+    if (source === 'session' && Number.isFinite(sess) && sess > 0) {
+      this.sessionTotalLaps = sess;
+      this.totalLapsSource = 'session';
+    } else if (source === 'comparison' || source === 'comparison_fallback') {
+      this.sessionTotalLaps = null;
+      this.totalLapsSource = source;
+    }
+  }
+
+  _getDisplayTotalLaps() {
+    const a = store.state.analysis;
+    const source = this.totalLapsSource || a?.total_laps_source || null;
+    const sess = this.sessionTotalLaps || (Number(a?.session_total_laps) > 0 ? Number(a.session_total_laps) : null);
+    const rawCmp = Number(this.totalLaps);
+    const analysisCmp = Number(a?.comparison_total_laps);
+    const cmp = Number.isFinite(rawCmp) && rawCmp >= 0
+      ? rawCmp
+      : (Number.isFinite(analysisCmp) && analysisCmp >= 0 ? analysisCmp : null);
+    if (source === 'session' && sess && sess > 0) {
+      return { displayTotal: sess, comparisonTotal: cmp ?? sess, labelKind: 'session' };
+    }
+    if (cmp === 0 || Number(a?.total_laps) === 0) {
+      return { displayTotal: 0, comparisonTotal: 0, labelKind: 'empty' };
+    }
+    const safeCmp = cmp && cmp > 0 ? cmp : 1;
+    if (source === 'comparison_fallback') {
+      return { displayTotal: safeCmp, comparisonTotal: safeCmp, labelKind: 'comparison_fallback' };
+    }
+    if (this._isNonRaceSession() || source === 'comparison') {
+      return { displayTotal: safeCmp, comparisonTotal: safeCmp, labelKind: 'comparison' };
+    }
+    const tot = Number(a?.total_laps) > 0 ? Number(a.total_laps) : (safeCmp > 1 ? safeCmp : null);
+    return { displayTotal: tot, comparisonTotal: safeCmp, labelKind: 'session' };
+  }
+
+  _updateTheatreNote() {
+    if (!this.thNoteEl) return;
+    const { displayTotal, comparisonTotal, labelKind } = this._getDisplayTotalLaps();
+    this.thNoteEl.classList.remove('is-info');
+    if (labelKind === 'empty') {
+      this.thNoteEl.textContent = 'No timed laps available';
+      this.thNoteEl.classList.add('is-info');
+      this.thNoteEl.classList.remove('hidden');
+      return;
+    }
+    if (labelKind === 'session' && displayTotal > 0 && comparisonTotal > 0 && comparisonTotal < displayTotal) {
+      this.thNoteEl.textContent = `Comparison data ends at Lap ${comparisonTotal} (race distance: ${displayTotal} laps)`;
+      this.thNoteEl.classList.remove('hidden');
+      return;
+    }
+    if (labelKind === 'comparison_fallback' && comparisonTotal > 0) {
+      this.thNoteEl.textContent = 'Comparison Laps (session distance unavailable)';
+      this.thNoteEl.classList.remove('hidden');
+      return;
+    }
+    if (labelKind === 'comparison' && comparisonTotal > 0) {
+      this.thNoteEl.textContent = `${comparisonTotal} Comparison Laps · Non-Continuous`;
+      this.thNoteEl.classList.add('is-info');
+      this.thNoteEl.classList.remove('hidden');
+      return;
+    }
+    this.thNoteEl.textContent = '';
+    this.thNoteEl.classList.add('hidden');
+  }
+
+  _clearSimCardReadouts() {
+    if (this.thLapEl) this.thLapEl.textContent = 'LAP —';
+    if (this.thDriversEl) this.thDriversEl.textContent = '— vs —';
+    if (this.thGapEl) this.thGapEl.textContent = '—';
+    if (this.thNoteEl) {
+      this.thNoteEl.textContent = '';
+      this.thNoteEl.classList.add('hidden');
+    }
+    if (this.lapReadout) this.lapReadout.textContent = '—';
+    if (this.gapReadout) this.gapReadout.textContent = '—';
+    if (this.camCar1Btn) this.camCar1Btn.textContent = 'Car 1';
+    if (this.camCar2Btn) this.camCar2Btn.textContent = 'Car 2';
+    if (this.scrubberEl) this.scrubberEl.value = '0';
+    if (this.thScrubberEl) this.thScrubberEl.value = '0';
+    if (this.scrubberTimeEl) this.scrubberTimeEl.textContent = '0:00.0 / 0:00.0';
+    if (this.thScrubberTimeEl) this.thScrubberTimeEl.textContent = '0:00.0 / 0:00.0';
+    this.carEls.forEach((els, idx) => {
+      if (!els) return;
+      if (els.card) {
+        els.card.style.setProperty('--car-accent', '#475569');
+        const footer = els.card.querySelectorAll('.sim-car-meta span, .sim-compound, .sim-lap-time');
+        footer.forEach((sp) => { sp.textContent = '—'; });
+      }
+      if (els.compound) els.compound.textContent = '—';
+      if (els.lapTimeEl) els.lapTimeEl.textContent = 'Lap: —';
+      if (els.dot) els.dot.style.background = '#64748b';
+      if (els.name) els.name.textContent = `Driver ${idx + 1}`;
+      if (els.sector) els.sector.textContent = '—';
+      if (els.speed) els.speed.textContent = '—';
+      if (els.gear) els.gear.textContent = '—';
+      if (els.throttleVal) els.throttleVal.textContent = '—';
+      if (els.throttleBar) els.throttleBar.style.width = '0%';
+      if (els.brake) { els.brake.textContent = 'BRAKE —'; els.brake.classList.remove('brake-on'); }
+      if (els.drs) { els.drs.textContent = 'DRS —'; els.drs.classList.remove('drs-on'); }
+    });
+  }
+
   _buildSessionSubtitle() {
     const found = this._getCurrentSessionObj();
-    const { year, sessionKey, analysis } = store.state;
-    const tot = Number(analysis?.total_laps) > 0 ? Number(analysis.total_laps) : (this.totalLaps > 1 ? this.totalLaps : null);
-    const lapsTxt = tot ? ` • ${tot} Laps` : '';
+    const { year, sessionKey } = store.state;
+    const { displayTotal, comparisonTotal, labelKind } = this._getDisplayTotalLaps();
+    let lapsTxt = '';
+    if (labelKind === 'empty') {
+      lapsTxt = ' • No timed laps available';
+    } else if (displayTotal && displayTotal > 0) {
+      if (labelKind === 'session') {
+        lapsTxt = (comparisonTotal > 0 && comparisonTotal < displayTotal)
+          ? ` • ${displayTotal} Laps (comparison ends L${comparisonTotal})`
+          : ` • ${displayTotal} Laps`;
+      } else if (labelKind === 'comparison_fallback') {
+        lapsTxt = ` • ${displayTotal} Comparison Laps (session distance unavailable)`;
+      } else {
+        lapsTxt = ` • ${displayTotal} Comparison Laps`;
+      }
+    }
     if (!found) return `${year} Season • Session #${sessionKey || '—'}${lapsTxt}`;
     const { event, session } = found;
     return `${year} ${event.country_name} (${event.circuit_short_name || event.location}) • ${session.session_name}${lapsTxt}`;
   }
 
+  _isTerminalFetchError(msg) {
+    const s = String(msg || '');
+    return /\bHTTP\s*(400|404|422)\b|exceeds available|unknown driver|invalid\b/i.test(s);
+  }
+
   _updateCanvasStatusOverlay() {
     if (!this.thStatusEl) return;
     if (this._fetchError) {
+      const terminal = this._isTerminalFetchError(this._fetchError);
       this.thStatusEl.classList.remove('hidden');
       this.thStatusEl.classList.add('is-error');
       this.thSpinnerEl?.classList.add('hidden');
-      this.thRetryBtn?.classList.remove('hidden');
+      this.thRetryBtn?.classList.toggle('hidden', terminal);
       if (this.thStatusMsgEl) {
-        this.thStatusMsgEl.textContent = `Lap ${this.selectedLap} unavailable: ${this._fetchError}`;
+        this.thStatusMsgEl.textContent = terminal
+          ? `Lap ${this.selectedLap} unsupported: ${this._fetchError}`
+          : `Lap ${this.selectedLap} unavailable: ${this._fetchError}`;
       }
       return;
     }
@@ -1395,6 +1556,7 @@ export class SimViewController {
 
   _retryLoad() {
     if (!this._hasValidRosterDrivers()) return;
+    if (this._fetchError && this._isTerminalFetchError(this._fetchError)) return;
     this._fetchError = null;
     this._updateCanvasStatusOverlay();
     if (this.continuous && this._lapIndexError) {
@@ -1455,9 +1617,22 @@ export class SimViewController {
       </div>
       <div class="sim-tt-detail">${this._escHtml(ev.detail || meta.badge)}</div>
     `;
-    const clampedPct = Math.max(14, Math.min(86, centerFrac * 100));
-    tooltipEl.style.left = `${clampedPct.toFixed(2)}%`;
     tooltipEl.classList.add('is-visible');
+    const parentEl = tooltipEl.offsetParent || tooltipEl.parentElement;
+    if (parentEl && typeof parentEl.getBoundingClientRect === 'function') {
+      const parentRect = parentEl.getBoundingClientRect();
+      const tipRect = tooltipEl.getBoundingClientRect();
+      const tipW = Math.max(tipRect.width || 190, 190);
+      const halfW = tipW * 0.5;
+      const desiredX = centerFrac * parentRect.width;
+      const minX = Math.max(halfW, 8 - parentRect.left + halfW);
+      const maxX = Math.min(parentRect.width - halfW, (window.innerWidth || 1280) - 8 - parentRect.left - halfW);
+      const clampedX = minX <= maxX ? Math.max(minX, Math.min(maxX, desiredX)) : (minX + maxX) * 0.5;
+      tooltipEl.style.left = `${clampedX.toFixed(1)}px`;
+    } else {
+      const clampedPct = Math.max(14, Math.min(86, centerFrac * 100));
+      tooltipEl.style.left = `${clampedPct.toFixed(2)}%`;
+    }
     if (tooltipEl === this.thScrubberTooltipEl) {
       this.canvasWrap?.classList.add('has-th-tooltip');
     }
@@ -1491,6 +1666,7 @@ export class SimViewController {
       const pitSvg = '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2"/><path d="M8 2.5v2M8 11.5v2M2.5 8h2M11.5 8h2"/></svg>';
       const flagSvg = '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 2.5v11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M4 3h8.5l-2 2.8 2 2.7H4V3z" fill="currentColor"/></svg>';
 
+      const pointItems = [];
       for (const ev of this._lapEvents) {
         const range = this._getEventFracRange(ev);
         if (!range) continue;
@@ -1526,25 +1702,92 @@ export class SimViewController {
           markerStrip.appendChild(spanBtn);
           continue;
         }
+        pointItems.push({ ev, range, meta, label });
+      }
 
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = `sim-scrubber-marker ${meta.markerCls}`;
-        btn.style.left = `${(range.startFrac * 100).toFixed(2)}%`;
-        btn.setAttribute('aria-label', label);
-        btn.innerHTML = ev.type === 'pit' ? pitSvg : flagSvg;
-        btn.addEventListener('mouseenter', () => this._showScrubberTooltip(tooltip, ev, range.startFrac));
-        btn.addEventListener('focus', () => this._showScrubberTooltip(tooltip, ev, range.startFrac));
-        btn.addEventListener('mouseleave', () => this._hideScrubberTooltip(tooltip));
-        btn.addEventListener('blur', () => this._hideScrubberTooltip(tooltip));
-        btn.addEventListener('keydown', (e) => {
-          if (e.key === 'Escape') this._hideScrubberTooltip(tooltip);
-        });
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          this._onScrubberSeek(range.seekFrac);
-        });
-        markerStrip.appendChild(btn);
+      // Cluster nearby point markers by actual pixel distance so mobile (375px / 390px) and dense races have 0 overlap
+      pointItems.sort((a, b) => a.range.startFrac - b.range.startFrac);
+      const stripWidth = markerStrip.clientWidth || (window.innerWidth <= 640 ? Math.max(150, window.innerWidth - 185) : 720);
+      if (markerStrip.clientWidth > 0) this._lastScrubberWidth = markerStrip.clientWidth;
+      const minGapPx = 28;
+      const clusters = [];
+      for (const item of pointItems) {
+        const last = clusters[clusters.length - 1];
+        if (last && (item.range.startFrac - last.anchorFrac) * stripWidth < minGapPx) {
+          last.items.push(item);
+          last.anchorFrac = last.items.reduce((s, x) => s + x.range.startFrac, 0) / last.items.length;
+        } else {
+          clusters.push({ anchorFrac: item.range.startFrac, items: [item] });
+        }
+      }
+      let merged = true;
+      while (merged && clusters.length > 1) {
+        merged = false;
+        for (let i = 0; i < clusters.length - 1; i += 1) {
+          if ((clusters[i + 1].anchorFrac - clusters[i].anchorFrac) * stripWidth < minGapPx) {
+            clusters[i].items.push(...clusters[i + 1].items);
+            clusters[i].anchorFrac = clusters[i].items.reduce((s, x) => s + x.range.startFrac, 0) / clusters[i].items.length;
+            clusters.splice(i + 1, 1);
+            merged = true;
+            break;
+          }
+        }
+      }
+
+      for (const cluster of clusters) {
+        if (cluster.items.length === 1) {
+          const { ev, range, meta, label } = cluster.items[0];
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = `sim-scrubber-marker ${meta.markerCls}`;
+          btn.style.left = `${(range.startFrac * 100).toFixed(2)}%`;
+          btn.setAttribute('aria-label', label);
+          btn.innerHTML = ev.type === 'pit' ? pitSvg : flagSvg;
+          btn.addEventListener('mouseenter', () => this._showScrubberTooltip(tooltip, ev, range.startFrac));
+          btn.addEventListener('focus', () => this._showScrubberTooltip(tooltip, ev, range.startFrac));
+          btn.addEventListener('mouseleave', () => this._hideScrubberTooltip(tooltip));
+          btn.addEventListener('blur', () => this._hideScrubberTooltip(tooltip));
+          btn.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') this._hideScrubberTooltip(tooltip);
+          });
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this._onScrubberSeek(range.seekFrac);
+          });
+          markerStrip.appendChild(btn);
+        } else {
+          const first = cluster.items[0];
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'sim-scrubber-marker is-cluster';
+          btn.style.left = `${(cluster.anchorFrac * 100).toFixed(2)}%`;
+          const summary = cluster.items.map((x) => `L${x.ev.lap} ${x.ev.driver_code || x.meta.badge}`).join(' · ');
+          btn.setAttribute('aria-label', `${cluster.items.length} events: ${summary}`);
+          btn.innerHTML = `<span>${cluster.items.length}</span>`;
+          const clusterEv = {
+            lap: first.ev.lap,
+            end_lap: cluster.items[cluster.items.length - 1].ev.lap,
+            type: first.ev.type,
+            driver_code: `${cluster.items.length} EVENTS`,
+            detail: cluster.items.map((x) => `L${x.ev.lap}${x.ev.driver_code ? ` ${x.ev.driver_code}` : ''}: ${x.ev.detail || x.meta.badge}`).join(' | '),
+          };
+          let cycleIdx = 0;
+          btn.addEventListener('mouseenter', () => this._showScrubberTooltip(tooltip, clusterEv, cluster.anchorFrac));
+          btn.addEventListener('focus', () => this._showScrubberTooltip(tooltip, clusterEv, cluster.anchorFrac));
+          btn.addEventListener('mouseleave', () => this._hideScrubberTooltip(tooltip));
+          btn.addEventListener('blur', () => this._hideScrubberTooltip(tooltip));
+          btn.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') this._hideScrubberTooltip(tooltip);
+          });
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const target = cluster.items[cycleIdx % cluster.items.length];
+            cycleIdx += 1;
+            this._onScrubberSeek(target.range.seekFrac);
+            this._showScrubberTooltip(tooltip, target.ev, cluster.anchorFrac);
+          });
+          markerStrip.appendChild(btn);
+        }
       }
     }
   }
@@ -1630,7 +1873,9 @@ export class SimViewController {
     const hasSamples = Boolean(
       this._session && this._session.drivers.some((d) => d.samples.length >= 2),
     );
-    const playEnabled = enabled && hasSamples && !this._loadingLap;
+    const noTimedLaps = this.totalLaps === 0 || Number(store.state.analysis?.comparison_total_laps) === 0;
+    const effectiveEnabled = Boolean(enabled) && !noTimedLaps;
+    const playEnabled = effectiveEnabled && hasSamples && !this._loadingLap;
     const controls = [
       this.playBtn,
       this.resetBtn,
@@ -1643,14 +1888,14 @@ export class SimViewController {
       if (el) el.disabled = !playEnabled;
     }
     for (const b of [...this.modeBtns, ...this.syncBtns]) {
-      b.disabled = !enabled;
+      b.disabled = !effectiveEnabled;
     }
-    if (this.continuousBtn) this.continuousBtn.disabled = !enabled || !isLap || isNonRace;
-    if (this.thContinuousBtn) this.thContinuousBtn.disabled = !enabled || !isLap || isNonRace;
-    if (this.theatreBtn) this.theatreBtn.disabled = !enabled;
-    if (this.lapSelect) this.lapSelect.disabled = !enabled || !isLap;
-    if (this.lapPrevBtn) this.lapPrevBtn.disabled = !enabled || !isLap || this.selectedLap <= 1;
-    if (this.lapNextBtn) this.lapNextBtn.disabled = !enabled || !isLap || this.selectedLap >= this.totalLaps;
+    if (this.continuousBtn) this.continuousBtn.disabled = !effectiveEnabled || !isLap || isNonRace;
+    if (this.thContinuousBtn) this.thContinuousBtn.disabled = !effectiveEnabled || !isLap || isNonRace;
+    if (this.theatreBtn) this.theatreBtn.disabled = !effectiveEnabled;
+    if (this.lapSelect) this.lapSelect.disabled = !effectiveEnabled || !isLap;
+    if (this.lapPrevBtn) this.lapPrevBtn.disabled = !effectiveEnabled || !isLap || this.selectedLap <= 1;
+    if (this.lapNextBtn) this.lapNextBtn.disabled = !effectiveEnabled || !isLap || this.selectedLap >= this.totalLaps;
   }
 
   syncFromStore() {
@@ -1669,7 +1914,7 @@ export class SimViewController {
       return;
     }
 
-    const totalFromAnalysis = Number(analysis?.total_laps);
+    const totalFromAnalysis = Number(analysis?.comparison_total_laps ?? analysis?.total_laps);
     const driversKey = `${sessionKey}:${selectedDrivers.slice(0, 2).join(',')}`;
     if (driversKey !== this._lastDriversKey) {
       this._lastDriversKey = driversKey;
@@ -1691,23 +1936,22 @@ export class SimViewController {
       this._lastLowerThirdKey = '';
       this._lapCache.clear();
       this._inflightLaps.clear();
+      this.sessionTotalLaps = null;
+      this.totalLapsSource = null;
+      this.totalLaps = 1;
+      this._syncLapTotalsFromSource(analysis);
       this._renderScrubberEvents();
       this._updateLowerThirdBanner();
       this.elapsedSec = 0;
       this.pause({ skipDraw: true });
-      this.totalLaps = Number.isFinite(totalFromAnalysis) && totalFromAnalysis > 0 ? totalFromAnalysis : 1;
       const refLapNum = Number(store.state.telemetry?.laps?.[0]?.lap_number);
       this.selectedLap = Number.isFinite(refLapNum) && refLapNum >= 1
         ? Math.min(this.totalLaps, refLapNum)
         : 1;
-      if (this.thLapEl) this.thLapEl.textContent = 'LAP —';
-      if (this.thDriversEl) this.thDriversEl.textContent = '— vs —';
-      if (this.thGapEl) this.thGapEl.textContent = '—';
-      if (this.lapReadout) this.lapReadout.textContent = '—';
-      if (this.gapReadout) this.gapReadout.textContent = '—';
+      this._clearSimCardReadouts();
       if (this.subtitleEl) this.subtitleEl.textContent = this._buildSessionSubtitle();
-    } else if (Number.isFinite(totalFromAnalysis) && totalFromAnalysis > 0) {
-      this.totalLaps = totalFromAnalysis;
+    } else if (analysis) {
+      this._syncLapTotalsFromSource(analysis);
       if (this._session) {
         this._session.totalLaps = Math.max(this._session.totalLaps || 0, this.totalLaps);
       }
@@ -1716,6 +1960,8 @@ export class SimViewController {
         const modeLabel = this.replayMode === 'lap' ? `Lap ${this._session.lap}` : 'Fastest Clean';
         this.subtitleEl.textContent = `${this._buildSessionSubtitle()} · ${modeLabel} · ${d1.code} (${formatLapTime(d1.lapTime)}) vs ${d2.code} (${formatLapTime(d2.lapTime)})`;
       }
+      this._updateTheatreNote();
+      this._updateFlagsBanner();
     }
 
     // Qualifying / SQ / Practice honest mode: disable continuous timeline & default to Ghost Start
@@ -1804,12 +2050,25 @@ export class SimViewController {
       if (store.state.viewMode === 'sim') {
         this._camSnapNext = true;
         this.draw(0);
+        const curW = this.scrubberMarkersEl?.clientWidth || this.thScrubberMarkersEl?.clientWidth || 0;
+        if (curW > 0 && curW !== this._lastScrubberWidth) {
+          this._renderScrubberEvents();
+        }
       }
     });
   }
 
   _refreshSessionData() {
     if (!this._hasValidRosterDrivers()) return;
+    if (this.totalLaps === 0 || Number(store.state.analysis?.comparison_total_laps) === 0) {
+      this._fetchAbort?.abort();
+      this._loadingLap = false;
+      this._fetchError = null;
+      this._session = null;
+      this._renderEmptyState('No timed laps available');
+      this._updateTheatreNote();
+      return;
+    }
     if (this.replayMode === 'fastest') {
       this._fetchAbort?.abort();
       this._loadingLap = false;
@@ -1835,7 +2094,8 @@ export class SimViewController {
       this._fetchError = null;
       this._updateCanvasStatusOverlay();
       this._session = cached;
-      const analysisTotal = Number(store.state.analysis?.total_laps);
+      this._syncLapTotalsFromSource(cached);
+      const analysisTotal = Number(store.state.analysis?.comparison_total_laps ?? store.state.analysis?.total_laps);
       const bestTotal = Math.max(
         Number.isFinite(analysisTotal) && analysisTotal > 0 ? analysisTotal : 0,
         this._session.totalLaps || 0,
@@ -1868,7 +2128,8 @@ export class SimViewController {
       if (ctrl.signal.aborted || targetLap !== this.selectedLap) return;
       this._loadingLap = false;
       this._session = built;
-      const analysisTotal = Number(store.state.analysis?.total_laps);
+      this._syncLapTotalsFromSource(built);
+      const analysisTotal = Number(store.state.analysis?.comparison_total_laps ?? store.state.analysis?.total_laps);
       const bestTotal = Math.max(
         Number.isFinite(analysisTotal) && analysisTotal > 0 ? analysisTotal : 0,
         this._session.totalLaps || 0,
@@ -1966,6 +2227,7 @@ export class SimViewController {
 
     this._setControlsEnabled(true);
     this._updateFlagsBanner();
+    this._updateTheatreNote();
     this._rebuildTrackIfNeeded();
     this._rebuildCarsAndTrailsIfNeeded(d1, d2);
     this.draw(0);
@@ -1975,6 +2237,7 @@ export class SimViewController {
     this.pause();
     const hasTwo = this._hasTwoDrivers();
     this._setControlsEnabled(hasTwo);
+    this._clearSimCardReadouts();
     if (!hasTwo) {
       this._fetchAbort?.abort();
       this._loadingLap = false;
@@ -1982,32 +2245,8 @@ export class SimViewController {
       this._fetchError = null;
       this._session = null;
       if (this.subtitleEl) this.subtitleEl.textContent = message;
-      if (this.lapReadout) this.lapReadout.textContent = '—';
-      if (this.gapReadout) this.gapReadout.textContent = '—';
-      if (this.camCar1Btn) this.camCar1Btn.textContent = 'Car 1';
-      if (this.camCar2Btn) this.camCar2Btn.textContent = 'Car 2';
-      if (this.scrubberEl) this.scrubberEl.value = '0';
-      if (this.scrubberTimeEl) this.scrubberTimeEl.textContent = '0:00.0 / 0:00.0';
-      if (this.thScrubberTimeEl) this.thScrubberTimeEl.textContent = '0:00.0 / 0:00.0';
-      this.carEls.forEach((els, idx) => {
-        if (!els) return;
-        if (els.card) {
-          els.card.style.setProperty('--car-accent', '#475569');
-          const footer = els.card.querySelectorAll('.sim-car-meta span, .sim-compound, .sim-lap-time');
-          footer.forEach((sp) => { sp.textContent = '—'; });
-        }
-        if (els.compound) els.compound.textContent = '—';
-        if (els.lapTimeEl) els.lapTimeEl.textContent = 'Lap: —';
-        if (els.dot) els.dot.style.background = '#64748b';
-        if (els.name) els.name.textContent = `Driver ${idx + 1}`;
-        if (els.sector) els.sector.textContent = '—';
-        if (els.speed) els.speed.textContent = '—';
-        if (els.gear) els.gear.textContent = '—';
-        if (els.throttleVal) els.throttleVal.textContent = '—';
-        if (els.throttleBar) els.throttleBar.style.width = '0%';
-        if (els.brake) { els.brake.textContent = 'BRAKE —'; els.brake.classList.remove('brake-on'); }
-        if (els.drs) { els.drs.textContent = 'DRS —'; els.drs.classList.remove('drs-on'); }
-      });
+    } else if (this.subtitleEl) {
+      this.subtitleEl.textContent = `${this._buildSessionSubtitle()} · ${message}`;
     }
     if (this.emptyOverlayEl) {
       if (this._fetchError) {
@@ -2047,9 +2286,24 @@ export class SimViewController {
       pills.push(`<span class="sim-status-pill">Loading Lap ${this.selectedLap}…${elapsedSuffix}</span>`);
     }
     if (this.continuous && this.replayMode === 'lap') {
-      pills.push(`<span class="sim-status-pill">Continuous · Lap ${this.selectedLap}/${this.totalLaps}</span>`);
+      const { displayTotal, labelKind } = this._getDisplayTotalLaps();
+      const denom = displayTotal || this.totalLaps;
+      const contLabel = labelKind === 'comparison_fallback'
+        ? `Continuous · Comparison Lap ${this.selectedLap}/${denom} (session distance unavailable)`
+        : `Continuous · Lap ${this.selectedLap}/${denom}`;
+      pills.push(`<span class="sim-status-pill">${contLabel}</span>`);
+      if (labelKind === 'session' && displayTotal > 0 && this.totalLaps > 0 && this.totalLaps < displayTotal) {
+        pills.push(`<span class="sim-status-pill flag-miss">Comparison data ends at Lap ${this.totalLaps} (race distance: ${displayTotal} laps)</span>`);
+      }
       if (this._lapIndexError) {
         pills.push('<span class="sim-status-pill flag-del">Lap Index Unavailable</span>');
+      }
+    } else {
+      const { displayTotal, labelKind } = this._getDisplayTotalLaps();
+      if (labelKind === 'session' && displayTotal > 0 && this.totalLaps > 0 && this.totalLaps < displayTotal) {
+        pills.push(`<span class="sim-status-pill flag-miss">Comparison data ends at Lap ${this.totalLaps} (race distance: ${displayTotal} laps)</span>`);
+      } else if (labelKind === 'comparison_fallback' && this.totalLaps > 0) {
+        pills.push('<span class="sim-status-pill flag-del">Comparison Laps (session distance unavailable)</span>');
       }
     }
     const f = this._session?.flags;
@@ -2579,10 +2833,13 @@ export class SimViewController {
 
   _updateReadouts(d1, d2, s1, s2, t1, t2, maxTime) {
     if (this.lapReadout) {
+      const { displayTotal, labelKind } = this._getDisplayTotalLaps();
       if (this.replayMode === 'lap') {
+        const denom = displayTotal || this.totalLaps;
+        const prefix = labelKind === 'comparison' ? 'Comparison Lap' : 'Lap';
         const lapLabel = this.continuous
-          ? `Lap ${this._session.lap}/${this.totalLaps}`
-          : `Lap ${this._session.lap}`;
+          ? `${prefix} ${this._session.lap}/${denom}`
+          : `${prefix} ${this._session.lap}`;
         this.lapReadout.textContent = `${d1.code} vs ${d2.code} · ${lapLabel}`;
       } else {
         this.lapReadout.textContent = `${d1.code} L${d1.lapNumber || '—'} vs ${d2.code} L${d2.lapNumber || '—'}`;
@@ -2598,8 +2855,9 @@ export class SimViewController {
       gapVal = computeDistanceGapSec(d1, d2, s1, s2, offsets, clampedElapsed);
     }
 
-    // Spatial separation fallback (e.g. Lap 1 standing start grid slots where p1 === p2 === 0)
-    if (gapVal !== null && gapVal < 0.01 && s1 && s2 && this._worldTransform) {
+    // Spatial separation fallback ONLY in Race Clock mode (e.g. Lap 1 standing start grid slots).
+    // In Ghost Start mode, cars launch side-by-side at t=0 so GAP must start at +0.000s.
+    if (this.syncMode === 'race' && gapVal !== null && gapVal < 0.01 && s1 && s2 && this._worldTransform) {
       const w1 = this._toWorld(s1.x, s1.y);
       const w2 = this._toWorld(s2.x, s2.y);
       const spatialDist = Math.hypot(w1.x - w2.x, w1.z - w2.z);
@@ -2614,9 +2872,12 @@ export class SimViewController {
     odometerUpdate(this.gapReadout, gapText, { animate: false });
     if (this.thLapEl && this._session) {
       const lapNum = this.replayMode === 'lap' ? this._session.lap : (d1.lapNumber || '—');
-      const tot = Math.max(this.totalLaps || 0, this._session.totalLaps || 0) || '—';
-      this.thLapEl.textContent = `LAP ${lapNum}/${tot}`;
+      const { displayTotal, labelKind } = this._getDisplayTotalLaps();
+      const tot = displayTotal || Math.max(this.totalLaps || 0, this._session.totalLaps || 0) || '—';
+      const prefix = (labelKind === 'comparison' || labelKind === 'comparison_fallback') ? 'CMP LAP' : 'LAP';
+      this.thLapEl.textContent = `${prefix} ${lapNum}/${tot}`;
     }
+    this._updateTheatreNote();
     if (this.thDriversEl) this.thDriversEl.textContent = `${d1.code} vs ${d2.code}`;
     if (this.thGapEl) this.thGapEl.textContent = gapText;
     const atFinish = clampedElapsed >= maxTime && (!this.continuous || this.selectedLap >= this.totalLaps);

@@ -219,6 +219,61 @@ function getFastestCleanByDriver(laps = []) {
   return results.sort((a, b) => a.best - b.best);
 }
 
+function findMatchedStintComparison(cleanLaps, codeA, codeB, paceCol) {
+  const stintNums = Array.from(
+    new Set(
+      cleanLaps
+        .map((l) => Number(l.stint_number))
+        .filter((n) => Number.isFinite(n) && n >= 2),
+    ),
+  ).sort((a, b) => a - b);
+
+  for (const stintNum of stintNums) {
+    const lapsA = cleanLaps.filter(
+      (l) => l.driver_code === codeA && Number(l.stint_number) === stintNum && Number.isFinite(Number(l[paceCol])),
+    );
+    const lapsB = cleanLaps.filter(
+      (l) => l.driver_code === codeB && Number(l.stint_number) === stintNum && Number.isFinite(Number(l[paceCol])),
+    );
+    if (lapsA.length < 3 || lapsB.length < 3) continue;
+
+    const compA = String(lapsA[0]?.compound || '').toUpperCase();
+    const compB = String(lapsB[0]?.compound || '').toUpperCase();
+    if (!compA || compA === 'UNKNOWN' || compA !== compB) continue;
+
+    const minA = Math.min(...lapsA.map((l) => Number(l.lap_number)));
+    const maxA = Math.max(...lapsA.map((l) => Number(l.lap_number)));
+    const minB = Math.min(...lapsB.map((l) => Number(l.lap_number)));
+    const maxB = Math.max(...lapsB.map((l) => Number(l.lap_number)));
+    const overlapStart = Math.max(minA, minB);
+    const overlapEnd = Math.min(maxA, maxB);
+    if (overlapEnd < overlapStart) continue;
+
+    const winA = lapsA.filter((l) => Number(l.lap_number) >= overlapStart && Number(l.lap_number) <= overlapEnd);
+    const winB = lapsB.filter((l) => Number(l.lap_number) >= overlapStart && Number(l.lap_number) <= overlapEnd);
+    if (winA.length < 3 || winB.length < 3) continue;
+
+    const meanAdjA = winA.reduce((acc, l) => acc + Number(l[paceCol]), 0) / winA.length;
+    const meanAdjB = winB.reduce((acc, l) => acc + Number(l[paceCol]), 0) / winB.length;
+    const rawA = winA.map((l) => Number(l.lap_duration)).filter(Number.isFinite);
+    const rawB = winB.map((l) => Number(l.lap_duration)).filter(Number.isFinite);
+    const meanRawA = rawA.length ? rawA.reduce((a, b) => a + b, 0) / rawA.length : null;
+    const meanRawB = rawB.length ? rawB.reduce((a, b) => a + b, 0) / rawB.length : null;
+
+    return {
+      stintNum,
+      compound: compA,
+      overlapStart,
+      overlapEnd,
+      nA: winA.length,
+      nB: winB.length,
+      adjGap: meanAdjB - meanAdjA,
+      rawGap: meanRawA != null && meanRawB != null ? Math.abs(meanRawB - meanRawA) : null,
+    };
+  }
+  return null;
+}
+
 function renderRaceReadout(els, analysis, fuelCorrectionEnabled) {
   if (!els.readoutHeadline || !els.readoutDetail || !els.readoutConfidencePill) return;
   const laps = analysis.laps || [];
@@ -280,20 +335,14 @@ function renderRaceReadout(els, analysis, fuelCorrectionEnabled) {
       ? (rawL2.reduce((a, b) => a + b, 0) / rawL2.length) - (rawL1.reduce((a, b) => a + b, 0) / rawL1.length)
       : null;
     const sensTxt = fuelCorrectionEnabled && rawGap != null ? ` (raw: ${rawGap.toFixed(3)}s/lap)` : '';
-    const s2L1 = cleanLaps.filter((l) => l.driver_code === leader.code && Number(l.stint_number) === 2 && Number.isFinite(Number(l[paceCol]))).map((l) => Number(l[paceCol]));
-    const s2L2 = cleanLaps.filter((l) => l.driver_code === runner.code && Number(l.stint_number) === 2 && Number.isFinite(Number(l[paceCol]))).map((l) => Number(l[paceCol]));
-    if (s2L1.length >= 3 && s2L2.length >= 3) {
-      const s2Gap = (s2L2.reduce((a, b) => a + b, 0) / s2L2.length) - (s2L1.reduce((a, b) => a + b, 0) / s2L1.length);
-      const s2Winner = s2Gap >= 0 ? leader.code : runner.code;
-      const s2Raw1 = cleanLaps.filter((l) => l.driver_code === leader.code && Number(l.stint_number) === 2 && Number.isFinite(Number(l.lap_duration))).map((l) => Number(l.lap_duration));
-      const s2Raw2 = cleanLaps.filter((l) => l.driver_code === runner.code && Number(l.stint_number) === 2 && Number.isFinite(Number(l.lap_duration))).map((l) => Number(l.lap_duration));
-      const s2RawGap = s2Raw1.length && s2Raw2.length
-        ? Math.abs((s2Raw2.reduce((a, b) => a + b, 0) / s2Raw2.length) - (s2Raw1.reduce((a, b) => a + b, 0) / s2Raw1.length))
-        : null;
-      const s2RawTxt = fuelCorrectionEnabled && s2RawGap != null ? `raw: ${s2RawGap.toFixed(3)}s/lap • ` : '';
-      els.readoutHeadline.textContent = `Stint 2 (matched phase): ${s2Winner} averaged ${Math.abs(s2Gap).toFixed(3)}s/lap faster (${s2RawTxt}${s2L1.length} vs ${s2L2.length} clean ${modeTxt} laps).`;
+    const matched = findMatchedStintComparison(cleanLaps, leader.code, runner.code, paceCol);
+    if (matched) {
+      const sWinner = matched.adjGap >= 0 ? leader.code : runner.code;
+      const sRawTxt = fuelCorrectionEnabled && matched.rawGap != null ? `raw: ${matched.rawGap.toFixed(3)}s/lap • ` : '';
+      const compMeta = getCompoundMeta(matched.compound);
+      els.readoutHeadline.textContent = `Stint ${matched.stintNum} (L${matched.overlapStart}–L${matched.overlapEnd}, ${compMeta.label}): ${sWinner} averaged ${Math.abs(matched.adjGap).toFixed(3)}s/lap faster (${sRawTxt}${matched.nA} vs ${matched.nB} clean ${modeTxt} laps).`;
     } else {
-      els.readoutHeadline.textContent = `Overall pooled: ${leader.code} averaged ${gap.toFixed(3)}s/lap faster than ${runner.code} (${leader.n} vs ${runner.n} clean ${modeTxt} laps).`;
+      els.readoutHeadline.textContent = `Overall pooled (no matched compound window): ${leader.code} averaged ${gap.toFixed(3)}s/lap faster than ${runner.code} (${leader.n} vs ${runner.n} clean ${modeTxt} laps).`;
     }
     const pooledSummary = `Pooled all stints: ${leader.code} ${gap.toFixed(3)}s/lap${sensTxt}.`;
     const validDegs = degs.filter((d) => Number.isFinite(Number(d[slopeField])));
@@ -456,24 +505,18 @@ function renderEasyWorkspace(els, analysis, fuelCorrectionEnabled, fuelEffect) {
       ? Math.abs((rawL2.reduce((a, b) => a + b, 0) / rawL2.length) - (rawL1.reduce((a, b) => a + b, 0) / rawL1.length))
       : null;
 
-    const s2L1 = cleanLaps.filter((l) => l.driver_code === leader.code && Number(l.stint_number) === 2 && Number.isFinite(Number(l[paceCol]))).map((l) => Number(l[paceCol]));
-    const s2L2 = cleanLaps.filter((l) => l.driver_code === runner.code && Number(l.stint_number) === 2 && Number.isFinite(Number(l[paceCol]))).map((l) => Number(l[paceCol]));
-    if (s2L1.length >= 3 && s2L2.length >= 3) {
-      const s2Gap = (s2L2.reduce((a, b) => a + b, 0) / s2L2.length) - (s2L1.reduce((a, b) => a + b, 0) / s2L1.length);
-      const s2Winner = s2Gap >= 0 ? leader.code : runner.code;
-      const s2Other = s2Winner === leader.code ? runner.code : leader.code;
-      const s2Raw1 = cleanLaps.filter((l) => l.driver_code === leader.code && Number(l.stint_number) === 2 && Number.isFinite(Number(l.lap_duration))).map((l) => Number(l.lap_duration));
-      const s2Raw2 = cleanLaps.filter((l) => l.driver_code === runner.code && Number(l.stint_number) === 2 && Number.isFinite(Number(l.lap_duration))).map((l) => Number(l.lap_duration));
-      const s2RawGap = s2Raw1.length && s2Raw2.length
-        ? Math.abs((s2Raw2.reduce((a, b) => a + b, 0) / s2Raw2.length) - (s2Raw1.reduce((a, b) => a + b, 0) / s2Raw1.length))
-        : null;
-      const adjAbs = Math.abs(s2Gap).toFixed(3);
-      const rawStr = s2RawGap != null ? `${s2RawGap.toFixed(3)}s/lap raw` : 'raw unavailable';
+    const matched = findMatchedStintComparison(cleanLaps, leader.code, runner.code, paceCol);
+    if (matched) {
+      const sWinner = matched.adjGap >= 0 ? leader.code : runner.code;
+      const sOther = sWinner === leader.code ? runner.code : leader.code;
+      const adjAbs = Math.abs(matched.adjGap).toFixed(3);
+      const rawStr = matched.rawGap != null ? `${matched.rawGap.toFixed(3)}s/lap raw` : 'raw unavailable';
+      const compMeta = getCompoundMeta(matched.compound);
       els.easyHeadline.textContent = fuelCorrectionEnabled
-        ? `${s2Winner} was faster than ${s2Other} in Stint 2 — averaging ${adjAbs}s/lap quicker (fuel-adjusted estimate; ${rawStr}).`
-        : `${s2Winner} was faster than ${s2Other} in Stint 2 — averaging ${adjAbs}s/lap quicker (raw lap times).`;
+        ? `${sWinner} was faster than ${sOther} in Stint ${matched.stintNum} (L${matched.overlapStart}–L${matched.overlapEnd}, ${compMeta.label}) — averaging ${adjAbs}s/lap quicker (fuel-adjusted estimate; ${rawStr}).`
+        : `${sWinner} was faster than ${sOther} in Stint ${matched.stintNum} (L${matched.overlapStart}–L${matched.overlapEnd}, ${compMeta.label}) — averaging ${adjAbs}s/lap quicker (raw lap times).`;
       odometerUpdate(els.easyMetricPace, fuelCorrectionEnabled ? `${adjAbs}s/lap (est.) • ${rawStr}` : `${adjAbs}s/lap (raw)`);
-      if (els.easyMetricBasis) els.easyMetricBasis.textContent = `Stint 2 (${s2L1.length} vs ${s2L2.length} laps)`;
+      if (els.easyMetricBasis) els.easyMetricBasis.textContent = `Stint ${matched.stintNum} L${matched.overlapStart}–L${matched.overlapEnd} ${compMeta.short} (${matched.nA} vs ${matched.nB} laps)`;
     } else {
       const rawStr = rawGap != null ? `${rawGap.toFixed(3)}s/lap raw` : 'raw unavailable';
       els.easyHeadline.textContent = fuelCorrectionEnabled

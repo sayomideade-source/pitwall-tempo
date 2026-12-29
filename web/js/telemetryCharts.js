@@ -7,6 +7,74 @@ import { formatSignedDelta, normalizeHexColor } from './state.js';
 import { escapeHtml } from './strategyView.js';
 import { TELEMETRY_CHANNELS, getThemePalette } from './charts.js';
 
+function resolveLapSectorBounds(lap, telemetry) {
+  const candidates = [lap?.sector_boundaries_pct, telemetry?.sector_boundaries_pct];
+  for (const raw of candidates) {
+    if (Array.isArray(raw) && raw.length === 2) {
+      const b1 = Number(raw[0]);
+      const b2 = Number(raw[1]);
+      if (Number.isFinite(b1) && Number.isFinite(b2) && b1 > 0 && b1 < b2 && b2 < 100) {
+        return [b1, b2];
+      }
+    }
+  }
+  return [33.3, 66.7];
+}
+
+function buildSectorMarkLines(laps, telemetry, lapColors, palette) {
+  if (!Array.isArray(laps) || laps.length === 0) return [];
+  const refIdx = Math.max(0, laps.findIndex((l) => l.lap_id === telemetry?.reference_lap_id));
+  const resolved = laps.map((lap) => ({
+    code: lap.driver_code || '',
+    color: lapColors[lap.lap_id] || normalizeHexColor(lap.team_colour),
+    lineType: lap.is_secondary_style ? 'dashed' : 'solid',
+    bounds: resolveLapSectorBounds(lap, telemetry),
+  }));
+
+  const marks = [];
+  const tags = ['S2', 'S3'];
+  for (let i = 0; i < tags.length; i += 1) {
+    const tag = tags[i];
+    const vals = resolved.map((r) => r.bounds[i]);
+    const spread = Math.max(...vals) - Math.min(...vals);
+
+    if (resolved.length === 1 || spread <= 0.5) {
+      const v = resolved[refIdx].bounds[i];
+      marks.push({
+        xAxis: v,
+        lineStyle: { color: palette.gridBorder, type: 'dashed', width: 1 },
+        label: {
+          formatter: `${tag} ${v.toFixed(1)}%`,
+          position: 'insideEndTop',
+          rotate: 0,
+          offset: [0, 14],
+          color: palette.subtext,
+          fontSize: 11,
+          fontWeight: 600,
+        },
+      });
+    } else {
+      resolved.forEach((r, lapIdx) => {
+        const v = r.bounds[i];
+        marks.push({
+          xAxis: v,
+          lineStyle: { color: r.color, type: r.lineType, width: 1.2, opacity: 0.85 },
+          label: {
+            formatter: `${r.code ? `${r.code} ` : ''}${tag} ${v.toFixed(1)}%`,
+            position: 'insideEndTop',
+            rotate: 0,
+            offset: [lapIdx % 2 === 0 ? -4 : 4, 14 + lapIdx * 15],
+            color: r.color,
+            fontSize: 10.5,
+            fontWeight: 600,
+          },
+        });
+      });
+    }
+  }
+  return marks;
+}
+
 export class TelemetryChartsManager {
   constructor({ onHoverDistancePct } = {}) {
     this.charts = new Map();
@@ -91,6 +159,7 @@ export class TelemetryChartsManager {
     this.init(theme);
     const palette = getThemePalette(theme);
     const laps = telemetry?.laps || [];
+    const sectorMarks = buildSectorMarkLines(laps, telemetry, lapColors, palette);
 
     for (const ch of TELEMETRY_CHANNELS) {
       const inst = this.charts.get(ch.key);
@@ -129,25 +198,22 @@ export class TelemetryChartsManager {
           s.markLine = {
             silent: true,
             symbol: 'none',
-            lineStyle: { color: palette.zeroLine, type: 'dashed', width: 1 },
-            data: [{ yAxis: 0 }],
-            label: { show: false },
+            data: [{
+              yAxis: 0,
+              lineStyle: { color: palette.zeroLine, type: 'dashed', width: 1 },
+              label: { show: false },
+            }],
           };
         }
 
         return s;
       });
 
-      if (laps.length > 0 && series[0]) {
-        const sectorMarks = [
-          { xAxis: 33.3, label: { formatter: 'S2', position: 'insideEndTop', rotate: 0, offset: [0, 14], color: palette.subtext, fontSize: 11, fontWeight: 600 } },
-          { xAxis: 66.7, label: { formatter: 'S3', position: 'insideEndTop', rotate: 0, offset: [0, 14], color: palette.subtext, fontSize: 11, fontWeight: 600 } },
-        ];
+      if (laps.length > 0 && series[0] && sectorMarks.length > 0) {
         const existingData = series[0].markLine?.data || [];
         series[0].markLine = {
           silent: true,
           symbol: 'none',
-          lineStyle: { color: palette.gridBorder, type: 'dashed', width: 1 },
           data: [...existingData, ...sectorMarks],
         };
       }

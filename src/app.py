@@ -22,10 +22,16 @@ from src.analysis import (
     clean_laps,
     compute_ideal_laps,
     compute_race_trace,
+    compute_session_total_laps,
     estimate_pit_crossover,
+    extract_neutralized_spans,
     fit_degradation,
+    get_corroborated_pit_transitions,
+    get_deleted_laps_by_driver,
     get_neutralized_laps,
     get_race_control_lap_flags,
+    parse_deleted_lap_event,
+    resolve_lap_totals,
     sanitize_records,
 )
 from src.openf1_client import OpenF1Client
@@ -522,37 +528,32 @@ def _build_replay_events(
     stints_by_drv: dict[int, list[dict[str, Any]]],
     race_control: list[dict[str, Any]],
     total_laps: int,
+    laps_by_drv: dict[int, dict[int, dict[str, Any]]] | None = None,
+    pit_by_drv: dict[int, list[dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
     """Build sorted replay-synced events (pit stops, SC/VSC spans, flags/deletions)."""
     events: list[dict[str, Any]] = []
     drv_set = {int(d) for d in driver_numbers}
 
-    # 1. Pit stops derived from consecutive stint transitions for selected drivers
+    # 1. Corroborated pit stops for selected drivers (never invent from stint artifacts alone)
     for drv_num in driver_numbers:
-        stints = sorted(
-            [s for s in (stints_by_drv.get(drv_num) or []) if s.get("stint_number") is not None],
-            key=lambda s: int(s["stint_number"]),
-        )
         drv_code = str(roster_by_num.get(drv_num, {}).get("driver_code") or drv_num)
-        for idx in range(len(stints) - 1):
-            prev_stint = stints[idx]
-            next_stint = stints[idx + 1]
-            raw_pit_lap = (
-                prev_stint.get("lap_end")
-                if prev_stint.get("lap_end") is not None
-                else next_stint.get("lap_start")
-            )
-            if raw_pit_lap is None:
-                continue
-            pit_lap = int(raw_pit_lap)
+        drv_laps_list = list((laps_by_drv or {}).get(drv_num, {}).values())
+        drv_pits = (pit_by_drv or {}).get(drv_num) or []
+        transitions = get_corroborated_pit_transitions(
+            stints=stints_by_drv.get(drv_num) or [],
+            laps=drv_laps_list,
+            pit_records=drv_pits,
+        )
+        for tr in transitions:
+            pit_lap = int(tr["pit_lap"])
             if pit_lap < 1 or (total_laps > 0 and pit_lap > total_laps):
                 continue
-            raw_end = next_stint.get("lap_start")
-            end_lap = int(raw_end) if raw_end is not None else pit_lap
+            end_lap = int(tr["out_lap"])
             if total_laps > 0:
                 end_lap = min(total_laps, max(pit_lap, end_lap))
-            from_comp = str(prev_stint.get("compound") or "").strip().upper()
-            to_comp = str(next_stint.get("compound") or "").strip().upper()
+            from_comp = tr["from_compound"]
+            to_comp = tr["to_compound"]
             if from_comp and to_comp:
                 detail = f"Pit Stop: {from_comp} \u2192 {to_comp}"
             elif to_comp:
@@ -570,17 +571,7 @@ def _build_replay_events(
                 }
             )
 
-    # 2. Safety Car / VSC spans and race-control flags/deletions
-    rc_with_lap = sorted(
-        [e for e in (race_control or []) if e.get("lap_number") is not None],
-        key=lambda e: (int(e.get("lap_number", 0)), str(e.get("date") or "")),
-    )
-    active_sc = False
-    sc_start: int | None = None
-    active_vsc = False
-    vsc_start: int | None = None
-    max_rc_lap = int(rc_with_lap[-1]["lap_number"]) if rc_with_lap else 0
-
+    # 2. Safety Car / VSC spans via shared state machine
     def _emit_neutralized(kind: str, start_l: int, end_l: int) -> None:
         if start_l < 1 or (total_laps > 0 and start_l > total_laps):
             return
@@ -599,54 +590,9 @@ def _build_replay_events(
             }
         )
 
-    for ev in rc_with_lap:
-        cat = str(ev.get("category") or "").upper()
-        flag_val = str(ev.get("flag") or "").upper()
-        msg = str(ev.get("message") or "").upper()
-        lap = int(ev["lap_number"])
-
-        if "VIRTUAL SAFETY CAR" in msg or "VSC" in msg:
-            if "DEPLOYED" in msg:
-                if not active_vsc:
-                    active_vsc = True
-                    vsc_start = lap
-            elif "ENDING" in msg or "IN THIS LAP" in msg:
-                start_l = vsc_start if (active_vsc and vsc_start is not None) else lap
-                _emit_neutralized("vsc", start_l, lap)
-                active_vsc = False
-                vsc_start = None
-            elif not active_vsc:
-                _emit_neutralized("vsc", lap, lap)
-            continue
-
-        if cat == "SAFETYCAR" or "SAFETY CAR" in msg:
-            if "DEPLOYED" in msg:
-                if not active_sc:
-                    active_sc = True
-                    sc_start = lap
-            elif "ENDING" in msg or "IN THIS LAP" in msg:
-                start_l = sc_start if (active_sc and sc_start is not None) else lap
-                _emit_neutralized("sc", start_l, lap)
-                active_sc = False
-                sc_start = None
-            elif not active_sc:
-                _emit_neutralized("sc", lap, lap)
-            continue
-
-        if (cat == "FLAG" and flag_val in ("RED", "GREEN", "CLEAR")) or bool(re.search(r"\bRED\s+FLAG\b", msg)):
-            if active_sc and sc_start is not None:
-                _emit_neutralized("sc", sc_start, lap)
-                active_sc = False
-                sc_start = None
-            if active_vsc and vsc_start is not None:
-                _emit_neutralized("vsc", vsc_start, lap)
-                active_vsc = False
-                vsc_start = None
-
-    if active_sc and sc_start is not None:
-        _emit_neutralized("sc", sc_start, max(sc_start, max_rc_lap))
-    if active_vsc and vsc_start is not None:
-        _emit_neutralized("vsc", vsc_start, max(vsc_start, max_rc_lap))
+    for sp in extract_neutralized_spans(race_control):
+        if sp["type"] in ("sc", "vsc"):
+            _emit_neutralized(str(sp["type"]), int(sp["start_lap"]), int(sp["end_lap"]))
 
     # 3. Deleted laps and notable flags
     for ev in race_control or []:
@@ -662,27 +608,22 @@ def _build_replay_events(
         if not is_deleted and not is_notable_flag:
             continue
 
-        ev_lap_raw = ev.get("lap_number")
-        if ev_lap_raw is not None:
-            ev_lap = int(ev_lap_raw)
-        else:
-            m = re.search(r"\bLAP\s+(\d+)\b", msg_up)
-            ev_lap = int(m.group(1)) if m else None
-        if ev_lap is None or ev_lap < 1 or (total_laps > 0 and ev_lap > total_laps):
-            continue
-
-        raw_drv = ev.get("driver_number")
-        ev_drv = int(raw_drv) if raw_drv is not None else None
-        if ev_drv is None:
-            car_match = re.search(r"\bCAR\s+(\d+)\b", msg_up)
-            if car_match:
-                ev_drv = int(car_match.group(1))
         if is_deleted:
-            # Lap-time deletions are driver-specific; only emit for the 2 selected drivers
+            ev_drv, ev_lap = parse_deleted_lap_event(ev)
+            if ev_lap is None or ev_lap < 1 or (total_laps > 0 and ev_lap > total_laps):
+                continue
             if ev_drv is None or ev_drv not in drv_set:
                 continue
-        elif ev_drv is not None and ev_drv not in drv_set:
-            continue
+        else:
+            ev_lap_raw = ev.get("lap_number")
+            ev_lap = int(ev_lap_raw) if ev_lap_raw is not None else None
+            if ev_lap is None or ev_lap < 1 or (total_laps > 0 and ev_lap > total_laps):
+                continue
+            raw_drv = ev.get("driver_number")
+            ev_drv = int(raw_drv) if raw_drv is not None else None
+            if ev_drv is not None and ev_drv not in drv_set:
+                continue
+
         drv_code = (
             str(roster_by_num.get(ev_drv, {}).get("driver_code") or ev_drv)
             if ev_drv is not None
@@ -755,6 +696,20 @@ def _is_race_session(session_type: str, session_name: str) -> bool:
     if any(tok in combined for tok in ("qualifying", "practice", "shootout")):
         return False
     return True
+
+
+def _resolve_session_distance(client: Any, session_key: int, is_race: bool) -> int | None:
+    """Fetch actual Race/Sprint distance from one bulk session laps call, or None."""
+    if not is_race:
+        return None
+    try:
+        if hasattr(client, "get_session_total_laps"):
+            return client.get_session_total_laps(session_key)
+        if hasattr(client, "get_session_laps"):
+            return compute_session_total_laps(client.get_session_laps(session_key) or [])
+    except requests.RequestException:
+        return None
+    return None
 
 
 def _classify_session(session_type: str, session_name: str) -> tuple[str, bool]:
@@ -1000,6 +955,7 @@ def create_app(
             ev_has_race = any(s["session_category"] == "race" for s in ev_sessions)
             event["is_testing"] = ev_is_testing
             event["has_race"] = ev_has_race
+            event["date_start"] = ev_sessions[0]["date_start"] if ev_sessions else ""
             if ev_is_testing:
                 if not has_explicit_name and event["meeting_name"]:
                     event["meeting_name"] = f"{event['meeting_name']} Testing"
@@ -1017,6 +973,7 @@ def create_app(
         payload: dict[str, Any] = {
             "year": int(year),
             "has_events": bool(events),
+            "gp_count": sum(1 for ev in events if not ev["is_testing"]),
             "events": events,
         }
 
@@ -1175,12 +1132,18 @@ def create_app(
             frames.append(df_drv)
 
         if not frames:
+            session_distance = _resolve_session_distance(api_client, session_key, is_race)
+            lap_totals = resolve_lap_totals(
+                is_race=is_race,
+                comparison_total_laps=0,
+                session_distance=session_distance,
+            )
             empty_payload = {
                 "session_key": int(session_key),
                 "session_type": session_type,
                 "session_name": session_name,
                 "is_race_session": is_race,
-                "total_laps": 0,
+                **lap_totals,
                 "fuel_effect": effective_fuel_effect,
                 "pit_loss": float(pit_loss) if is_race else 0.0,
                 "neutralized_laps": neutralized_list,
@@ -1206,14 +1169,28 @@ def create_app(
             if sec_col not in df_all.columns:
                 df_all[sec_col] = None
 
-        df_all = clean_laps(df_all, neutralized_laps=neutralized_set, iqr_k=iqr_k, is_race=is_race)
+        deleted_by_drv = get_deleted_laps_by_driver(race_control) if is_race else {}
+        df_all = clean_laps(
+            df_all,
+            neutralized_laps=neutralized_set,
+            iqr_k=iqr_k,
+            is_race=is_race,
+            deleted_laps_by_driver=deleted_by_drv,
+        )
         valid_lap_nums = df_all["lap_number"].dropna()
         timed_mask = df_all["lap_duration"].notna() & (pd.to_numeric(df_all["lap_duration"], errors="coerce") > 0)
         timed_lap_nums = df_all.loc[timed_mask, "lap_number"].dropna()
         if not timed_lap_nums.empty:
-            total_laps = int(timed_lap_nums.max())
+            comparison_total_laps = int(timed_lap_nums.max())
         else:
-            total_laps = int(valid_lap_nums.max()) if not valid_lap_nums.empty else 0
+            comparison_total_laps = int(valid_lap_nums.max()) if not valid_lap_nums.empty else 0
+        session_distance = _resolve_session_distance(api_client, session_key, is_race)
+        lap_totals = resolve_lap_totals(
+            is_race=is_race,
+            comparison_total_laps=comparison_total_laps,
+            session_distance=session_distance,
+        )
+        total_laps = int(lap_totals["total_laps"])
         df_all = apply_fuel_correction(
             df_all,
             total_laps=total_laps,
@@ -1292,7 +1269,7 @@ def create_app(
             "session_type": session_type,
             "session_name": session_name,
             "is_race_session": is_race,
-            "total_laps": total_laps,
+            **lap_totals,
             "fuel_effect": effective_fuel_effect,
             "pit_loss": float(pit_loss) if is_race else 0.0,
             "neutralized_laps": neutralized_list,
@@ -1397,6 +1374,39 @@ def create_app(
             )
             compound = _resolve_compound_for_lap(stints_cache[drv_num], lap_num)
 
+            sector_boundaries_pct: list[float] | None = None
+            s1_raw = lap_entry.get("duration_sector_1")
+            s2_raw = lap_entry.get("duration_sector_2")
+            s3_raw = lap_entry.get("duration_sector_3")
+            if s1_raw is not None and s2_raw is not None and s3_raw is not None:
+                try:
+                    s1_f, s2_f, s3_f = float(s1_raw), float(s2_raw), float(s3_raw)
+                    if s1_f > 0 and s2_f > 0 and s3_f > 0:
+                        el_list = aligned.get("elapsed_s") or []
+                        dp_list = aligned.get("distance_pct") or []
+                        if len(el_list) >= 2 and len(el_list) == len(dp_list):
+                            def _interp_pct(target_t: float) -> float:
+                                if target_t <= el_list[0]:
+                                    return float(dp_list[0])
+                                if target_t >= el_list[-1]:
+                                    return float(dp_list[-1])
+                                for k in range(len(el_list) - 1):
+                                    t0, t1 = float(el_list[k]), float(el_list[k + 1])
+                                    if t0 <= target_t <= t1 and t1 > t0:
+                                        frac = (target_t - t0) / (t1 - t0)
+                                        return float(dp_list[k]) + frac * (float(dp_list[k + 1]) - float(dp_list[k]))
+                                return 100.0 * (target_t / (s1_f + s2_f + s3_f))
+                            b1 = round(_interp_pct(s1_f), 2)
+                            b2 = round(_interp_pct(s1_f + s2_f), 2)
+                        else:
+                            tot_s = s1_f + s2_f + s3_f
+                            b1 = round(100.0 * s1_f / tot_s, 2)
+                            b2 = round(100.0 * (s1_f + s2_f) / tot_s, 2)
+                        if 0.0 < b1 < b2 < 100.0:
+                            sector_boundaries_pct = [b1, b2]
+                except (TypeError, ValueError):
+                    sector_boundaries_pct = None
+
             aligned_laps.append(
                 {
                     "lap_id": f"{drv_num}:{lap_num}",
@@ -1407,11 +1417,16 @@ def create_app(
                     "lap_number": int(lap_num),
                     "compound": compound,
                     "lap_duration_s": lap_duration_s,
+                    "sector_boundaries_pct": sector_boundaries_pct,
                     **aligned,
                 }
             )
 
         compared = compare_telemetry_laps(aligned_laps)
+        ref_id = compared.get("reference_lap_id")
+        ref_aligned = next((l for l in aligned_laps if str(l.get("lap_id")) == str(ref_id)), aligned_laps[0] if aligned_laps else None)
+        if ref_aligned and ref_aligned.get("sector_boundaries_pct"):
+            compared["sector_boundaries_pct"] = ref_aligned["sector_boundaries_pct"]
         return JSONResponse(
             content=sanitize_records({"session_key": int(session_key), **compared}),
             headers=api_cache_headers,
@@ -1428,14 +1443,18 @@ def create_app(
 
         session_meta = _get_session_meta(api_client, session_key)
         session_type = str(session_meta.get("session_type") or session_meta.get("session_name") or "Race")
+        session_name = str(session_meta.get("session_name") or session_type)
+        is_race = _is_race_session(session_type, session_name)
         try:
             race_control = api_client.get_race_control(session_key) or []
         except requests.RequestException:
             race_control = []
 
-        total_laps = 0
+        comparison_total_laps = 0
         laps_by_drv: dict[int, dict[int, dict[str, Any]]] = {}
         stints_by_drv: dict[int, list[dict[str, Any]]] = {}
+        pit_by_drv: dict[int, list[dict[str, Any]]] = {}
+        corroborated_pit_laps_by_drv: dict[int, set[int]] = {}
         successful_laps_fetches = 0
         last_laps_exc: requests.RequestException | None = None
 
@@ -1450,6 +1469,13 @@ def create_app(
                 stints_by_drv[drv_num] = api_client.get_stints(session_key, drv_num) or []
             except requests.RequestException:
                 stints_by_drv[drv_num] = []
+            if hasattr(api_client, "get_pit"):
+                try:
+                    pit_by_drv[drv_num] = api_client.get_pit(session_key, drv_num) or []
+                except requests.RequestException:
+                    pit_by_drv[drv_num] = []
+            else:
+                pit_by_drv[drv_num] = []
             drv_map: dict[int, dict[str, Any]] = {}
             for row in drv_laps:
                 raw_lap_num = row.get("lap_number")
@@ -1458,14 +1484,21 @@ def create_app(
                 lap_num = int(raw_lap_num)
                 if lap_num >= 1:
                     drv_map[lap_num] = row
-                    total_laps = max(total_laps, lap_num)
+                    comparison_total_laps = max(comparison_total_laps, lap_num)
             laps_by_drv[drv_num] = drv_map
+            transitions = get_corroborated_pit_transitions(
+                stints=stints_by_drv[drv_num],
+                laps=drv_laps,
+                pit_records=pit_by_drv[drv_num],
+            )
+            pit_set = {int(t["pit_lap"]) for t in transitions} | {int(t["out_lap"]) for t in transitions}
+            corroborated_pit_laps_by_drv[drv_num] = pit_set
 
         if driver_numbers and successful_laps_fetches == 0 and last_laps_exc is not None:
             raise last_laps_exc
 
         laps_out: list[dict[str, Any]] = []
-        for lap_num in range(1, total_laps + 1):
+        for lap_num in range(1, comparison_total_laps + 1):
             rc_flags = get_race_control_lap_flags(race_control, lap_num, driver_numbers)
             any_pit = False
             any_missing_telemetry = False
@@ -1475,13 +1508,10 @@ def create_app(
 
             for drv_num in driver_numbers:
                 lap_entry = laps_by_drv[drv_num].get(lap_num)
-                stint_info = _resolve_stint_for_lap(stints_by_drv[drv_num], lap_num)
 
-                if lap_entry is not None and (
-                    bool(lap_entry.get("is_pit_out_lap"))
-                    or bool(lap_entry.get("is_pit_in_lap"))
-                    or stint_info["is_pit_in"]
-                    or stint_info["is_pit_out"]
+                if (
+                    (lap_entry is not None and (bool(lap_entry.get("is_pit_out_lap")) or bool(lap_entry.get("is_pit_in_lap"))))
+                    or lap_num in corroborated_pit_laps_by_drv.get(drv_num, set())
                 ):
                     any_pit = True
 
@@ -1531,18 +1561,26 @@ def create_app(
 
         while laps_out and laps_out[-1]["duration_s"] <= 0.0:
             laps_out.pop()
-        total_laps = int(laps_out[-1]["lap"]) if laps_out else 0
+        comparison_total_laps = int(laps_out[-1]["lap"]) if laps_out else 0
+        session_distance = _resolve_session_distance(api_client, session_key, is_race)
+        lap_totals = resolve_lap_totals(
+            is_race=is_race,
+            comparison_total_laps=comparison_total_laps,
+            session_distance=session_distance,
+        )
 
         events = _build_replay_events(
             driver_numbers=driver_numbers,
             roster_by_num=roster_by_num,
             stints_by_drv=stints_by_drv,
             race_control=race_control,
-            total_laps=int(total_laps),
+            total_laps=int(comparison_total_laps),
+            laps_by_drv=laps_by_drv,
+            pit_by_drv=pit_by_drv,
         )
 
         payload = {
-            "total_laps": int(total_laps),
+            **lap_totals,
             "session_type": session_type,
             "laps": laps_out,
             "events": events,
@@ -1553,7 +1591,7 @@ def create_app(
     def get_session_lap_replay(
         session_key: int = PathParam(..., ge=1),
         drivers: str | None = Query(None, description="Comma-separated driver numbers (max 2), e.g. 14,55"),
-        lap: int = Query(..., ge=1, le=120, description="Lap number to replay"),
+        lap: int = Query(..., ge=1, le=500, description="Lap number to replay"),
     ) -> JSONResponse:
         roster = _build_session_drivers(api_client, session_key)
         roster_by_num = {int(d["driver_number"]): d for d in roster}
@@ -1561,10 +1599,12 @@ def create_app(
 
         session_meta = _get_session_meta(api_client, session_key)
         session_type = str(session_meta.get("session_type") or session_meta.get("session_name") or "Race")
+        session_name = str(session_meta.get("session_name") or session_type)
+        is_race = _is_race_session(session_type, session_name)
         race_control = api_client.get_race_control(session_key) or []
         rc_flags = get_race_control_lap_flags(race_control, lap, driver_numbers)
 
-        total_laps = 0
+        comparison_total_laps = 0
         any_pit = False
         any_missing_telemetry = False
         any_deleted = bool(rc_flags["deleted"])
@@ -1574,6 +1614,9 @@ def create_app(
             drv_meta = roster_by_num[drv_num]
             drv_laps = api_client.get_laps(session_key, drv_num) or []
             drv_stints = api_client.get_stints(session_key, drv_num) or []
+            drv_pits = api_client.get_pit(session_key, drv_num) or [] if hasattr(api_client, "get_pit") else []
+            transitions = get_corroborated_pit_transitions(drv_stints, drv_laps, drv_pits)
+            corroborated_pit_laps = {int(t["pit_lap"]) for t in transitions} | {int(t["out_lap"]) for t in transitions}
 
             timed_laps = [
                 int(row["lap_number"])
@@ -1583,11 +1626,11 @@ def create_app(
                 and float(row["lap_duration"]) > 0
             ]
             if timed_laps:
-                total_laps = max(total_laps, max(timed_laps))
+                comparison_total_laps = max(comparison_total_laps, max(timed_laps))
             else:
                 all_laps = [int(row["lap_number"]) for row in drv_laps if row.get("lap_number") is not None]
                 if all_laps:
-                    total_laps = max(total_laps, max(all_laps))
+                    comparison_total_laps = max(comparison_total_laps, max(all_laps))
 
             lap_entry = next(
                 (
@@ -1599,11 +1642,9 @@ def create_app(
             )
             stint_info = _resolve_stint_for_lap(drv_stints, lap)
 
-            if lap_entry is not None and (
-                bool(lap_entry.get("is_pit_out_lap"))
-                or bool(lap_entry.get("is_pit_in_lap"))
-                or stint_info["is_pit_in"]
-                or stint_info["is_pit_out"]
+            if (
+                (lap_entry is not None and (bool(lap_entry.get("is_pit_out_lap")) or bool(lap_entry.get("is_pit_in_lap"))))
+                or lap in corroborated_pit_laps
             ):
                 any_pit = True
 
@@ -1661,9 +1702,25 @@ def create_app(
                 }
             )
 
+        session_distance = _resolve_session_distance(api_client, session_key, is_race)
+        lap_totals = resolve_lap_totals(
+            is_race=is_race,
+            comparison_total_laps=comparison_total_laps,
+            session_distance=session_distance,
+        )
+        max_allowed_lap = max(
+            int(lap_totals.get("total_laps") or 0),
+            int(comparison_total_laps or 0),
+        )
+        if max_allowed_lap > 0 and lap > max_allowed_lap:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Lap {lap} exceeds available session laps ({max_allowed_lap}).",
+            )
+
         payload = {
             "lap": int(lap),
-            "total_laps": int(total_laps),
+            **lap_totals,
             "session_type": session_type,
             "flags": {
                 "pit": any_pit,

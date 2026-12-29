@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -45,6 +46,7 @@ class OpenF1Client:
         self._last_request_ts = 0.0
         self._rate_lock = threading.Lock()
         self._mem_cache: dict[str, list[dict[str, Any]]] = {}
+        self._session_distance_cache: dict[int, int] = {}
         self.session = requests.Session()
 
     def _cache_path(
@@ -198,8 +200,47 @@ class OpenF1Client:
     def get_session_laps(self, session_key: int) -> list[dict[str, Any]]:
         return self.get("laps", {"session_key": session_key})
 
+    def get_session_total_laps(self, session_key: int) -> int | None:
+        """Return actual session distance (highest timed lap_number across all drivers), cached."""
+        key = int(session_key)
+        with self._rate_lock:
+            cached = self._session_distance_cache.get(key)
+        if cached is not None:
+            return cached
+
+        laps = self.get_session_laps(key) or []
+        max_lap = 0
+        for row in laps:
+            raw_lap = row.get("lap_number")
+            raw_dur = row.get("lap_duration")
+            if raw_lap is None or raw_dur is None:
+                continue
+            try:
+                lap_num = int(raw_lap)
+                dur = float(raw_dur)
+            except (TypeError, ValueError):
+                continue
+            if lap_num >= 1 and math.isfinite(dur) and dur > 0.0 and lap_num > max_lap:
+                max_lap = lap_num
+
+        if max_lap > 0:
+            with self._rate_lock:
+                self._session_distance_cache[key] = max_lap
+            return max_lap
+        return None
+
     def get_race_control(self, session_key: int) -> list[dict[str, Any]]:
         return self.get("race_control", {"session_key": session_key})
+
+    def get_pit(
+        self,
+        session_key: int,
+        driver_number: int | None = None,
+    ) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {"session_key": session_key}
+        if driver_number is not None:
+            params["driver_number"] = driver_number
+        return self.get("pit", params)
 
     def get_car_data_window(
         self,

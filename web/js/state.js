@@ -100,6 +100,7 @@ export function formatExcludeReason(reason) {
     lap_1: 'Lap 1 Standing Start',
     pit_in_lap: 'Pit In-Lap',
     pit_out_lap: 'Pit Out-Lap',
+    deleted_lap: 'Deleted (Track Limits)',
     safety_car_vsc: 'SC / VSC / Red Flag',
     outlier_iqr: 'IQR Pace Outlier',
     missing_time: 'Missing Lap Time',
@@ -112,6 +113,7 @@ export function formatExcludeShortBadge(reason) {
     lap_1: 'L1',
     pit_in_lap: 'PIT IN',
     pit_out_lap: 'PIT OUT',
+    deleted_lap: 'DEL',
     safety_car_vsc: 'SC/VSC',
     outlier_iqr: 'IQR',
     missing_time: 'N/A',
@@ -155,14 +157,15 @@ export class Store {
     return () => this.listeners.delete(fn);
   }
 
-  update(patch, { syncUrl = true, notify = true } = {}) {
+  update(patch, { syncUrl = true, notify = true, historyMode = 'replace' } = {}) {
+    const prev = { ...this.state };
     Object.assign(this.state, patch);
     if (syncUrl) {
-      this.writeUrlParams();
+      this.writeUrlParams(historyMode);
     }
     if (notify) {
       for (const fn of this.listeners) {
-        fn(this.state);
+        fn(this.state, prev);
       }
     }
   }
@@ -170,7 +173,19 @@ export class Store {
   initFromUrl() {
     const params = new URLSearchParams(window.location.search);
     const savedTheme = window.localStorage?.getItem('pitwall_theme');
-    const patch = {};
+    const patch = {
+      year: DEFAULT_STATE.year,
+      sessionKey: DEFAULT_STATE.sessionKey,
+      selectedDrivers: [...DEFAULT_STATE.selectedDrivers],
+      fuelCorrectionEnabled: DEFAULT_STATE.fuelCorrectionEnabled,
+      fuelEffect: DEFAULT_STATE.fuelEffect,
+      showOutliers: DEFAULT_STATE.showOutliers,
+      pitLoss: DEFAULT_STATE.pitLoss,
+      viewMode: DEFAULT_STATE.viewMode,
+      telemetryLapIds: [],
+      explicitSessionFromUrl: false,
+      explicitDriversFromUrl: false,
+    };
     const warnings = [];
 
     if (savedTheme === 'light' || savedTheme === 'dark') {
@@ -264,7 +279,15 @@ export class Store {
         .map((t) => t.trim())
         .filter((t) => /^\d+:\d+$/.test(t));
       if (validTokens.length > 0) {
-        patch.telemetryLapIds = Array.from(new Set(validTokens)).slice(0, 6);
+        const uniqueTokens = Array.from(new Set(validTokens)).slice(0, 6);
+        const drvSet = new Set((patch.selectedDrivers || []).map(Number));
+        const filteredTokens = drvSet.size > 0
+          ? uniqueTokens.filter((t) => drvSet.has(Number(t.split(':')[0])))
+          : uniqueTokens;
+        if (filteredTokens.length < uniqueTokens.length) {
+          warnings.push('Dropped deep-linked telemetry laps for drivers not in the selected comparison.');
+        }
+        patch.telemetryLapIds = filteredTokens;
       } else if (rawLaps.trim().length > 0) {
         warnings.push('Invalid lap tokens in URL — cleared telemetry lap selection.');
       }
@@ -302,11 +325,16 @@ export class Store {
     return `${base}?${params.toString()}`;
   }
 
-  writeUrlParams() {
+  writeUrlParams(historyMode = 'replace') {
     try {
       const nextUrl = this.buildShareUrl();
       const rel = nextUrl.slice(window.location.origin.length);
-      window.history.replaceState(null, '', rel);
+      const curRel = `${window.location.pathname}${window.location.search}`;
+      if (historyMode === 'push' && rel !== curRel) {
+        window.history.pushState(null, '', rel);
+      } else {
+        window.history.replaceState(null, '', rel);
+      }
     } catch (_) {
       // ignore history errors in sandboxed contexts
     }

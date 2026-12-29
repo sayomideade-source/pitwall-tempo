@@ -27,49 +27,153 @@ DEGRADATION_COLUMNS = [
 ]
 
 
+def parse_deleted_lap_event(ev: dict[str, Any]) -> tuple[int | None, int | None]:
+    """Return `(driver_number, affected_lap)` from a race-control DELETED event.
+
+    OpenF1 often sets `lap_number` to the announcement lap (e.g. L55) while the
+    message names the actual deleted lap (`... LAP 50 ...`) and `driver_number`
+    is None while the message names `CAR 4 (NOR)`.
+    """
+    msg = str(ev.get("message") or "").upper()
+    if "DELETED" not in msg:
+        return None, None
+
+    lap_match = re.search(r"\bLAP\s+(\d+)\b", msg)
+    if lap_match:
+        affected_lap: int | None = int(lap_match.group(1))
+    elif ev.get("lap_number") is not None:
+        affected_lap = int(ev["lap_number"])
+    else:
+        affected_lap = None
+
+    raw_drv = ev.get("driver_number")
+    if raw_drv is not None:
+        drv_num: int | None = int(raw_drv)
+    else:
+        car_match = re.search(r"\bCAR\s+(\d+)\b", msg)
+        drv_num = int(car_match.group(1)) if car_match else None
+
+    return drv_num, affected_lap
+
+
+def get_deleted_laps_by_driver(
+    race_control: list[dict[str, Any]],
+) -> dict[int | None, set[int]]:
+    """Map `driver_number -> {deleted_lap_numbers}` from race-control messages."""
+    by_drv: dict[int | None, set[int]] = {}
+    for ev in race_control or []:
+        drv_num, lap_num = parse_deleted_lap_event(ev)
+        if lap_num is not None and lap_num >= 1:
+            by_drv.setdefault(drv_num, set()).add(lap_num)
+    return by_drv
+
+
+def _is_sector_scoped_flag(ev: dict[str, Any], msg_up: str) -> bool:
+    scope = str(ev.get("scope") or "").strip().upper()
+    return scope == "SECTOR" or "IN TRACK SECTOR" in msg_up
+
+
+def extract_neutralized_spans(
+    race_control: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Extract sorted Safety Car, VSC, and Red Flag spans from race-control events.
+
+    Handles rolling Safety Car starts (e.g. 'RACE WILL START BEHIND THE SAFETY CAR'
+    through 'ROLLING START') and ensures local sector CLEAR flags never terminate
+    global SC/VSC neutralization.
+    """
+    spans: list[dict[str, Any]] = []
+    active_sc = False
+    sc_start: int | None = None
+    active_vsc = False
+    vsc_start: int | None = None
+
+    events = sorted(
+        [e for e in (race_control or []) if e.get("lap_number") is not None],
+        key=lambda e: (int(e.get("lap_number", 0)), str(e.get("date") or "")),
+    )
+    max_event_lap = int(events[-1]["lap_number"]) if events else 0
+
+    for ev in events:
+        cat = str(ev.get("category") or "").upper()
+        flag_val = str(ev.get("flag") or "").upper()
+        msg = str(ev.get("message") or "").upper()
+        lap = int(ev["lap_number"])
+
+        if "VIRTUAL SAFETY CAR" in msg or "VSC" in msg:
+            if "DEPLOYED" in msg:
+                if not active_vsc:
+                    active_vsc = True
+                    vsc_start = lap
+            elif "ENDING" in msg or "IN THIS LAP" in msg:
+                start_l = vsc_start if (active_vsc and vsc_start is not None) else lap
+                spans.append({"type": "vsc", "start_lap": start_l, "end_lap": max(start_l, lap)})
+                active_vsc = False
+                vsc_start = None
+            elif not active_vsc:
+                spans.append({"type": "vsc", "start_lap": lap, "end_lap": lap})
+            continue
+
+        if "ROLLING START" in msg:
+            if active_sc and sc_start is not None:
+                spans.append({"type": "sc", "start_lap": sc_start, "end_lap": max(sc_start, lap)})
+                active_sc = False
+                sc_start = None
+            continue
+
+        is_sc_start_msg = (
+            "RACE WILL START BEHIND THE SAFETY CAR" in msg
+            or "FORMATION LAP WILL BE STARTED BEHIND THE SAFETY CAR" in msg
+        )
+        if cat == "SAFETYCAR" or "SAFETY CAR" in msg:
+            if "DEPLOYED" in msg or is_sc_start_msg:
+                if not active_sc:
+                    active_sc = True
+                    sc_start = lap
+            elif "ENDING" in msg or "IN THIS LAP" in msg:
+                start_l = sc_start if (active_sc and sc_start is not None) else lap
+                spans.append({"type": "sc", "start_lap": start_l, "end_lap": max(start_l, lap)})
+                active_sc = False
+                sc_start = None
+            elif not active_sc:
+                spans.append({"type": "sc", "start_lap": lap, "end_lap": lap})
+            continue
+
+        # Local sector flags (e.g. CLEAR IN TRACK SECTOR 11) must NEVER terminate global SC/VSC.
+        if _is_sector_scoped_flag(ev, msg):
+            continue
+
+        is_red = (cat == "FLAG" and flag_val == "RED") or bool(re.search(r"\bRED\s+FLAG\b", msg))
+        is_track_green_or_clear = (
+            cat == "FLAG"
+            and flag_val in ("GREEN", "CLEAR")
+            and "PIT EXIT" not in msg
+        )
+        if is_red or is_track_green_or_clear:
+            if active_sc and sc_start is not None:
+                spans.append({"type": "sc", "start_lap": sc_start, "end_lap": max(sc_start, lap)})
+                active_sc = False
+                sc_start = None
+            if active_vsc and vsc_start is not None:
+                spans.append({"type": "vsc", "start_lap": vsc_start, "end_lap": max(vsc_start, lap)})
+                active_vsc = False
+                vsc_start = None
+            if is_red:
+                spans.append({"type": "red", "start_lap": lap, "end_lap": lap})
+
+    if events and active_sc and sc_start is not None:
+        spans.append({"type": "sc", "start_lap": sc_start, "end_lap": max(sc_start, max_event_lap)})
+    if events and active_vsc and vsc_start is not None:
+        spans.append({"type": "vsc", "start_lap": vsc_start, "end_lap": max(vsc_start, max_event_lap)})
+
+    return spans
+
+
 def get_neutralized_laps(race_control: list[dict]) -> set[int]:
     """Extract lap numbers affected by Safety Car, VSC, or Red Flag from race control."""
     neutralized: set[int] = set()
-    active_sc = False
-    sc_start_lap: int | None = None
-
-    events = sorted(
-        [e for e in race_control if e.get("lap_number") is not None],
-        key=lambda e: (e.get("lap_number", 0), e.get("date", "")),
-    )
-
-    for ev in events:
-        cat = (ev.get("category") or "").upper()
-        msg = (ev.get("message") or "").upper()
-        lap = int(ev["lap_number"])
-
-        if cat == "SAFETYCAR" or "SAFETY CAR" in msg or "VIRTUAL SAFETY CAR" in msg:
-            if "DEPLOYED" in msg:
-                if not active_sc:
-                    active_sc = True
-                    sc_start_lap = lap
-                neutralized.add(lap)
-            elif "ENDING" in msg or "IN THIS LAP" in msg:
-                if active_sc and sc_start_lap is not None:
-                    neutralized.update(range(sc_start_lap, lap + 1))
-                else:
-                    neutralized.add(lap)
-                active_sc = False
-                sc_start_lap = None
-            else:
-                neutralized.add(lap)
-        elif (cat == "FLAG" and (ev.get("flag") or "").upper() in ("RED", "GREEN", "CLEAR")) or bool(re.search(r"\bRED\s+FLAG\b", msg)):
-            if active_sc and sc_start_lap is not None:
-                neutralized.update(range(sc_start_lap, lap + 1))
-                active_sc = False
-                sc_start_lap = None
-            if (ev.get("flag") or "").upper() == "RED" or bool(re.search(r"\bRED\s+FLAG\b", msg)):
-                neutralized.add(lap)
-
-    if events and active_sc and sc_start_lap is not None:
-        max_event_lap = int(events[-1]["lap_number"])
-        neutralized.update(range(sc_start_lap, max_event_lap + 1))
-
+    for sp in extract_neutralized_spans(race_control):
+        neutralized.update(range(int(sp["start_lap"]), int(sp["end_lap"]) + 1))
     return neutralized
 
 
@@ -81,96 +185,100 @@ def get_race_control_lap_flags(
     """Return Safety Car, VSC, and deleted-lap flags for a specific lap number."""
     sc_laps: set[int] = set()
     vsc_laps: set[int] = set()
-    active_sc = False
-    sc_start: int | None = None
-    active_vsc = False
-    vsc_start: int | None = None
+    for sp in extract_neutralized_spans(race_control):
+        if sp["type"] == "sc":
+            sc_laps.update(range(int(sp["start_lap"]), int(sp["end_lap"]) + 1))
+        elif sp["type"] == "vsc":
+            vsc_laps.update(range(int(sp["start_lap"]), int(sp["end_lap"]) + 1))
 
-    events = sorted(
-        [e for e in race_control if e.get("lap_number") is not None],
-        key=lambda e: (int(e.get("lap_number", 0)), str(e.get("date") or "")),
-    )
-
-    for ev in events:
-        cat = str(ev.get("category") or "").upper()
-        msg = str(ev.get("message") or "").upper()
-        lap = int(ev["lap_number"])
-
-        flag_val = str(ev.get("flag") or "").upper()
-        if "VIRTUAL SAFETY CAR" in msg or "VSC" in msg:
-            if "DEPLOYED" in msg:
-                if not active_vsc:
-                    active_vsc = True
-                    vsc_start = lap
-                vsc_laps.add(lap)
-            elif "ENDING" in msg or "IN THIS LAP" in msg:
-                if active_vsc and vsc_start is not None:
-                    vsc_laps.update(range(vsc_start, lap + 1))
-                else:
-                    vsc_laps.add(lap)
-                active_vsc = False
-                vsc_start = None
-            else:
-                vsc_laps.add(lap)
-        elif cat == "SAFETYCAR" or "SAFETY CAR" in msg:
-            if "DEPLOYED" in msg:
-                if not active_sc:
-                    active_sc = True
-                    sc_start = lap
-                sc_laps.add(lap)
-            elif "ENDING" in msg or "IN THIS LAP" in msg:
-                if active_sc and sc_start is not None:
-                    sc_laps.update(range(sc_start, lap + 1))
-                else:
-                    sc_laps.add(lap)
-                active_sc = False
-                sc_start = None
-            else:
-                sc_laps.add(lap)
-        elif (cat == "FLAG" and flag_val in ("RED", "GREEN", "CLEAR")) or bool(re.search(r"\bRED\s+FLAG\b", msg)):
-            if active_sc and sc_start is not None:
-                sc_laps.update(range(sc_start, lap + 1))
-                active_sc = False
-                sc_start = None
-            if active_vsc and vsc_start is not None:
-                vsc_laps.update(range(vsc_start, lap + 1))
-                active_vsc = False
-                vsc_start = None
-
-    if events and active_sc and sc_start is not None:
-        sc_laps.update(range(sc_start, int(events[-1]["lap_number"]) + 1))
-    if events and active_vsc and vsc_start is not None:
-        vsc_laps.update(range(vsc_start, int(events[-1]["lap_number"]) + 1))
-
+    deleted_by_drv = get_deleted_laps_by_driver(race_control)
     drv_set = {int(d) for d in driver_numbers} if driver_numbers is not None else None
     deleted = False
-    for ev in race_control:
-        msg = str(ev.get("message") or "").upper()
-        if "DELETED" not in msg:
-            continue
-        ev_lap = ev.get("lap_number")
-        lap_match = (ev_lap is not None and int(ev_lap) == lap_number) or (
-            ev_lap is None and bool(re.search(rf"\bLAP\s+{lap_number}\b", msg))
-        )
-        if not lap_match:
-            continue
-        ev_drv = ev.get("driver_number")
-        if drv_set is not None:
-            if ev_drv is not None and int(ev_drv) in drv_set:
+    if drv_set is not None:
+        for d in drv_set:
+            if lap_number in deleted_by_drv.get(d, set()):
                 deleted = True
                 break
-            if ev_drv is None and any(re.search(rf"\bCAR\s+{d}\b", msg) for d in drv_set):
-                deleted = True
-                break
-        else:
-            deleted = True
-            break
+    else:
+        deleted = any(lap_number in laps for laps in deleted_by_drv.values())
 
     return {
         "safety_car": lap_number in sc_laps,
         "vsc": lap_number in vsc_laps,
         "deleted": deleted,
     }
+
+
+def get_corroborated_pit_transitions(
+    stints: list[dict[str, Any]] | None,
+    laps: list[dict[str, Any]] | None,
+    pit_records: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Return stint transitions corroborated by `/v1/pit` or lap pit-in/pit-out flags.
+
+    Prevents phantom pit markers from OpenF1 pre-start stint artifacts (e.g. 9939 VER L1->L2).
+    """
+    valid_stints = sorted(
+        [s for s in (stints or []) if s.get("stint_number") is not None],
+        key=lambda s: int(s["stint_number"]),
+    )
+    if len(valid_stints) < 2:
+        return []
+
+    lap_map: dict[int, dict[str, Any]] = {}
+    has_pit_out_field = False
+    for row in laps or []:
+        raw_lap = row.get("lap_number")
+        if raw_lap is None:
+            continue
+        lap_map[int(raw_lap)] = row
+        if "is_pit_out_lap" in row or "is_pit_in_lap" in row:
+            has_pit_out_field = True
+
+    pit_laps = {
+        int(p["lap_number"])
+        for p in (pit_records or [])
+        if p.get("lap_number") is not None
+    }
+    has_pit_signal = bool(pit_laps) or has_pit_out_field
+
+    transitions: list[dict[str, Any]] = []
+    for idx in range(len(valid_stints) - 1):
+        prev_stint = valid_stints[idx]
+        next_stint = valid_stints[idx + 1]
+        raw_end = prev_stint.get("lap_end")
+        raw_next_start = next_stint.get("lap_start")
+        pit_lap = int(raw_end) if raw_end is not None else (
+            int(raw_next_start) - 1 if raw_next_start is not None else None
+        )
+        if pit_lap is None or pit_lap < 1:
+            continue
+        out_lap = int(raw_next_start) if raw_next_start is not None else pit_lap + 1
+
+        in_row = lap_map.get(pit_lap) or {}
+        out_row = lap_map.get(out_lap) or {}
+        corroborated = (
+            pit_lap in pit_laps
+            or out_lap in pit_laps
+            or bool(in_row.get("is_pit_in_lap"))
+            or bool(out_row.get("is_pit_out_lap"))
+        )
+        # If neither /v1/pit nor lap pit flags exist at all (e.g. minimal unit-test stub),
+        # keep transitions after Lap 1; never invent a L1 phantom pit stop without corroboration.
+        if not corroborated and (has_pit_signal or pit_lap <= 1):
+            continue
+
+        transitions.append(
+            {
+                "pit_lap": pit_lap,
+                "out_lap": out_lap,
+                "from_stint": int(prev_stint["stint_number"]),
+                "to_stint": int(next_stint["stint_number"]),
+                "from_compound": str(prev_stint.get("compound") or "").strip().upper(),
+                "to_compound": str(next_stint.get("compound") or "").strip().upper(),
+            }
+        )
+    return transitions
 
 
 def build_driver_laps(
@@ -182,6 +290,12 @@ def build_driver_laps(
     """Merge OpenF1 laps and stints into a single per-lap DataFrame for one driver."""
     laps = client.get_laps(session_key, driver_number)
     stints = client.get_stints(session_key, driver_number)
+    pit_records: list[dict[str, Any]] = []
+    if hasattr(client, "get_pit"):
+        try:
+            pit_records = client.get_pit(session_key, driver_number) or []
+        except Exception:
+            pit_records = []
 
     if not laps:
         return pd.DataFrame()
@@ -197,8 +311,10 @@ def build_driver_laps(
         df["is_stint_out_lap"] = False
     else:
         stints_sorted = sorted(valid_stints, key=lambda s: int(s["stint_number"]))
-        max_stint = max(int(s["stint_number"]) for s in stints_sorted)
         max_lap_in_df = int(df_laps["lap_number"].max()) if not df_laps.empty else 0
+        corroborated = get_corroborated_pit_transitions(stints_sorted, laps, pit_records)
+        pit_in_laps = {t["pit_lap"] for t in corroborated}
+        pit_out_laps = {t["out_lap"] for t in corroborated}
 
         stint_rows = []
         for s in stints_sorted:
@@ -217,8 +333,8 @@ def build_driver_laps(
                         "stint_number": stint_num,
                         "compound": s.get("compound") or "UNKNOWN",
                         "tyre_age": tyre_age_start + (lap_num - lap_start),
-                        "is_pit_in_lap": (lap_num == lap_end) and (stint_num < max_stint),
-                        "is_stint_out_lap": (lap_num == lap_start) and (stint_num > 1),
+                        "is_pit_in_lap": lap_num in pit_in_laps,
+                        "is_stint_out_lap": lap_num in pit_out_laps,
                     }
                 )
 
@@ -269,6 +385,7 @@ def clean_laps(
     neutralized_laps: Iterable[int],
     iqr_k: float = 1.5,
     is_race: bool = True,
+    deleted_laps_by_driver: dict[int | None, set[int]] | None = None,
 ) -> pd.DataFrame:
     """Tag every lap with keep/exclude status and explicit exclusion reasons."""
     df = df.copy()
@@ -278,18 +395,26 @@ def clean_laps(
         return df
 
     neutral_set = set(neutralized_laps) if is_race else set()
+    del_map = deleted_laps_by_driver or {}
 
     reasons = []
     for _, row in df.iterrows():
+        lap_num = int(row["lap_number"])
+        drv_raw = row.get("driver_number")
+        drv_num = int(drv_raw) if pd.notna(drv_raw) else None
+        row_deleted = bool(row.get("is_deleted")) if pd.notna(row.get("is_deleted")) else False
+        rc_deleted = (drv_num is not None and lap_num in del_map.get(drv_num, set()))
         if pd.isna(row["lap_duration"]):
             reasons.append("missing_time")
-        elif is_race and int(row["lap_number"]) == 1:
+        elif row_deleted or rc_deleted:
+            reasons.append("deleted_lap")
+        elif is_race and lap_num == 1:
             reasons.append("lap_1")
         elif bool(row["is_pit_in_lap"]):
             reasons.append("pit_in_lap")
         elif bool(row["is_pit_out_lap"]):
             reasons.append("pit_out_lap")
-        elif int(row["lap_number"]) in neutral_set:
+        elif lap_num in neutral_set:
             reasons.append("safety_car_vsc")
         else:
             reasons.append("keep")
@@ -457,13 +582,45 @@ def compute_race_trace(df: pd.DataFrame) -> pd.DataFrame:
         # In 2024+ OpenF1 races, standing-start Lap 1 often has lap_duration=None while
         # Laps 2..N are populated. Seed Lap 1 internally for Laps 2..N cumulative sums
         # while keeping Lap 1's own cumulative_time_s as NaN when its lap_duration is NaN.
+        was_missing_mask = durations.isna().to_numpy(dtype=bool)
         lap1_was_missing = (
             not ordered.empty
             and int(ordered.iloc[0]["lap_number"]) == 1
-            and pd.isna(durations.iloc[0])
+            and bool(was_missing_mask[0])
         )
         if lap1_was_missing:
             durations.iloc[0] = _infer_lap1_duration(ordered, lap1_fallback_s)
+
+        # Bridge interior missing lap durations so a single missing duration does not
+        # silently turn all subsequent cumulative_time_s values into NaN.
+        for pos in range(len(ordered)):
+            if not pd.isna(durations.iloc[pos]):
+                continue
+            row_cur = ordered.iloc[pos]
+            inferred: float | None = None
+            if (
+                pos + 1 < len(ordered)
+                and "date_start" in ordered.columns
+                and pd.notna(row_cur.get("date_start"))
+                and pd.notna(ordered.iloc[pos + 1].get("date_start"))
+            ):
+                try:
+                    t_cur = datetime.fromisoformat(str(row_cur["date_start"]).replace("Z", "+00:00"))
+                    t_nxt = datetime.fromisoformat(str(ordered.iloc[pos + 1]["date_start"]).replace("Z", "+00:00"))
+                    dt = (t_nxt - t_cur).total_seconds()
+                    if 40.0 <= dt <= 600.0:
+                        inferred = float(dt)
+                except ValueError:
+                    inferred = None
+            if inferred is None:
+                s1 = pd.to_numeric(row_cur.get("duration_sector_1"), errors="coerce")
+                s2 = pd.to_numeric(row_cur.get("duration_sector_2"), errors="coerce")
+                s3 = pd.to_numeric(row_cur.get("duration_sector_3"), errors="coerce")
+                if pd.notna(s1) and pd.notna(s2) and pd.notna(s3) and (s1 + s2 + s3) > 0:
+                    inferred = float(s1 + s2 + s3)
+            if inferred is None:
+                inferred = lap1_fallback_s
+            durations.iloc[pos] = inferred
 
         cum_time = durations.cumsum(skipna=False)
 
@@ -475,8 +632,10 @@ def compute_race_trace(df: pd.DataFrame) -> pd.DataFrame:
             if laps_done > 0:
                 driver_paces.append(float(valid_cum.iloc[-1]) / laps_done)
 
-        if lap1_was_missing:
-            cum_time.iloc[0] = np.nan
+        # Keep cumulative_time_s as NaN on laps whose own lap_duration was missing.
+        for pos, missing in enumerate(was_missing_mask):
+            if missing:
+                cum_time.iloc[pos] = np.nan
 
         out.loc[ordered.index, "cumulative_time_s"] = cum_time
 
@@ -678,6 +837,7 @@ def compute_corner_minisector_insights(
     telemetry: dict[str, Any] | None,
     num_minisectors: int = 25,
     top_n: int = 5,
+    sector_boundaries_pct: tuple[float, float] | None = None,
 ) -> dict[str, Any]:
     """Compute ranked corner/minisector gain/loss insights from aligned telemetry laps.
 
@@ -753,6 +913,24 @@ def compute_corner_minisector_insights(
     n_seg = max(1, min(int(num_minisectors), n_pts - 1))
     edges = np.linspace(0, n_pts - 1, n_seg + 1, dtype=int)
 
+    b1, b2 = 33.34, 66.67
+    if (
+        sector_boundaries_pct is None
+        and isinstance(ref_lap.get("sector_boundaries_pct"), (list, tuple))
+        and len(ref_lap["sector_boundaries_pct"]) == 2
+    ):
+        sector_boundaries_pct = (
+            float(ref_lap["sector_boundaries_pct"][0]),
+            float(ref_lap["sector_boundaries_pct"][1]),
+        )
+    if (
+        sector_boundaries_pct is not None
+        and len(sector_boundaries_pct) == 2
+        and 0.0 < float(sector_boundaries_pct[0]) < float(sector_boundaries_pct[1]) < 100.0
+    ):
+        b1 = float(sector_boundaries_pct[0])
+        b2 = float(sector_boundaries_pct[1])
+
     ref_code = str(ref_lap.get("driver_code") or ref_lap.get("driver_number") or "REF")
     cmp_code = str(cmp_lap.get("driver_code") or cmp_lap.get("driver_number") or "CMP")
     ref_color = str(ref_lap.get("team_colour") or "#da291c")
@@ -780,7 +958,7 @@ def compute_corner_minisector_insights(
         pct_start = float(dist_pct[start_i]) if start_i < len(dist_pct) else (seg_idx * 100.0 / n_seg)
         pct_end = float(dist_pct[end_i]) if end_i < len(dist_pct) else ((seg_idx + 1) * 100.0 / n_seg)
         pct_mid = 0.5 * (pct_start + pct_end)
-        sector = 1 if pct_mid < 33.34 else (2 if pct_mid < 66.67 else 3)
+        sector = 1 if pct_mid < b1 else (2 if pct_mid < b2 else 3)
         minisector = seg_idx + 1
         label = f"Sector {sector} · Minisector {minisector} ({int(round(pct_start))}%–{int(round(pct_end))}%)"
 
@@ -849,4 +1027,52 @@ def compute_corner_minisector_insights(
         "max_abs_delta_s": round(max_abs, 4),
         "track_outline": track_outline,
         "segments": segments[: max(1, int(top_n))],
+    }
+
+
+def compute_session_total_laps(laps: list[dict[str, Any]] | None) -> int | None:
+    """Return highest lap_number with positive finite lap_duration across session laps, or None."""
+    max_lap = 0
+    for row in laps or []:
+        raw_lap = row.get("lap_number")
+        raw_dur = row.get("lap_duration")
+        if raw_lap is None or raw_dur is None:
+            continue
+        try:
+            lap_num = int(raw_lap)
+            dur = float(raw_dur)
+        except (TypeError, ValueError):
+            continue
+        if lap_num >= 1 and math.isfinite(dur) and dur > 0.0 and lap_num > max_lap:
+            max_lap = lap_num
+    return max_lap if max_lap > 0 else None
+
+
+def resolve_lap_totals(
+    is_race: bool,
+    comparison_total_laps: int,
+    session_distance: int | None,
+) -> dict[str, Any]:
+    """Resolve explicit session_total_laps, comparison_total_laps, total_laps, and total_laps_source."""
+    comp = max(0, int(comparison_total_laps))
+    if not is_race:
+        return {
+            "session_total_laps": None,
+            "comparison_total_laps": comp,
+            "total_laps": comp,
+            "total_laps_source": "comparison",
+        }
+    if session_distance is not None and int(session_distance) > 0:
+        sess = max(int(session_distance), comp)
+        return {
+            "session_total_laps": sess,
+            "comparison_total_laps": comp,
+            "total_laps": sess,
+            "total_laps_source": "session",
+        }
+    return {
+        "session_total_laps": None,
+        "comparison_total_laps": comp,
+        "total_laps": comp,
+        "total_laps_source": "comparison_fallback",
     }

@@ -21,6 +21,9 @@ const els = queryAppElements();
 let analysisAbort = null;
 let topDriversAbort = null;
 let sessionLoadSeq = 0;
+let catalogInFlight = null;
+let sessionInFlight = null;
+let bootstrapStarted = false;
 let fuelTimer = null;
 let pitTimer = null;
 let wasLoadingStatus = false;
@@ -40,6 +43,46 @@ const appendNotice = (m) => {
   if (!cur || els.noticeBanner?.classList.contains('hidden')) showNotice(m);
   else if (!cur.includes(m)) showNotice(`${cur} ${m}`);
 };
+
+const isTransientError = (err) => {
+  if (!err || err.name === 'AbortError') return false;
+  const msg = String(err.message || err).toLowerCase();
+  return /\b(429|502|503|504)\b|rate\s*limit|too many requests|timed out|timeout|unavailable|failed to fetch|networkerror|bad gateway|service unavailable|gateway timeout/.test(msg);
+};
+
+const sleepWithAbort = (ms, signal) => new Promise((resolve, reject) => {
+  if (signal?.aborted) {
+    reject(new DOMException('Aborted', 'AbortError'));
+    return;
+  }
+  const timer = window.setTimeout(() => {
+    signal?.removeEventListener('abort', onAbort);
+    resolve();
+  }, ms);
+  function onAbort() {
+    window.clearTimeout(timer);
+    reject(new DOMException('Aborted', 'AbortError'));
+  }
+  signal?.addEventListener('abort', onAbort, { once: true });
+});
+
+async function withTransientRetry(fn, { maxAttempts = 3, baseDelayMs = 750, signal, onRetry } = {}) {
+  let lastErr;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt >= maxAttempts || !isTransientError(err) || signal?.aborted) {
+        throw err;
+      }
+      const delayMs = baseDelayMs * attempt;
+      if (onRetry) onRetry(attempt + 1, maxAttempts, delayMs, err);
+      await sleepWithAbort(delayMs, signal);
+    }
+  }
+  throw lastErr;
+}
 const showToast = (m) => { if (els.toastContainer) { const el = Object.assign(document.createElement('div'), { className: 'toast-item', textContent: m }); els.toastContainer.appendChild(el); window.setTimeout(() => el.remove(), 2800); } };
 
 function getDriversMap() {
@@ -481,6 +524,13 @@ function computeCornerInsightsFromTelemetry(telemetry, numMinisectors = 25, topN
   }
 
   const nSeg = Math.max(1, Math.min(numMinisectors, nPts - 1));
+  const rawBounds = Array.isArray(refLap.sector_boundaries_pct) && refLap.sector_boundaries_pct.length === 2
+    ? refLap.sector_boundaries_pct
+    : (Array.isArray(telemetry?.sector_boundaries_pct) && telemetry.sector_boundaries_pct.length === 2
+      ? telemetry.sector_boundaries_pct
+      : null);
+  const b1 = rawBounds && Number(rawBounds[0]) > 0 && Number(rawBounds[0]) < Number(rawBounds[1]) ? Number(rawBounds[0]) : 33.34;
+  const b2 = rawBounds && Number(rawBounds[1]) > b1 && Number(rawBounds[1]) < 100 ? Number(rawBounds[1]) : 66.67;
   const segments = [];
   for (let segIdx = 0; segIdx < nSeg; segIdx += 1) {
     const startI = Math.floor((segIdx * (nPts - 1)) / nSeg);
@@ -501,7 +551,7 @@ function computeCornerInsightsFromTelemetry(telemetry, numMinisectors = 25, topN
     const pctStart = Number(distPct[startI] ?? (segIdx * 100) / nSeg);
     const pctEnd = Number(distPct[endI] ?? ((segIdx + 1) * 100) / nSeg);
     const pctMid = 0.5 * (pctStart + pctEnd);
-    const sector = pctMid < 33.34 ? 1 : (pctMid < 66.67 ? 2 : 3);
+    const sector = pctMid < b1 ? 1 : (pctMid < b2 ? 2 : 3);
     const minisector = segIdx + 1;
     const label = `Sector ${sector} · Minisector ${minisector} (${Math.round(pctStart)}%–${Math.round(pctEnd)}%)`;
 
@@ -779,32 +829,64 @@ function updateBanner() {
   if (!els.banner) return;
   if (!found) { els.banner.textContent = `${store.state.year} Season • Session #${store.state.sessionKey || '—'}`; return; }
   const { event, session } = found;
-  const lapsTxt = store.state.analysis?.total_laps ? ` • ${store.state.analysis.total_laps} Laps` : '';
+  const a = store.state.analysis;
+  let lapsTxt = '';
+  if (a?.total_laps_source === 'session' && Number(a.session_total_laps) > 0) {
+    const sessLaps = Number(a.session_total_laps);
+    const cmpLaps = Number(a.comparison_total_laps);
+    lapsTxt = (cmpLaps > 0 && cmpLaps < sessLaps)
+      ? ` • ${sessLaps} Laps (comparison ends L${cmpLaps})`
+      : ` • ${sessLaps} Laps`;
+  } else if (a?.total_laps_source === 'comparison_fallback' && Number(a.comparison_total_laps) > 0) {
+    lapsTxt = ` • ${a.comparison_total_laps} Comparison Laps (session distance unavailable)`;
+  } else if (a?.total_laps_source === 'comparison' && Number(a.comparison_total_laps) > 0) {
+    lapsTxt = ` • ${a.comparison_total_laps} Comparison Laps`;
+  } else if (a?.total_laps) {
+    lapsTxt = ` • ${a.total_laps} Laps`;
+  }
   els.banner.textContent = `${store.state.year} ${event.country_name} (${event.circuit_short_name || event.location}) • ${session.session_name}${lapsTxt}`;
+}
+
+function formatTestingDateShort(dateStr) {
+  if (!dateStr) return '';
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
 
 function renderCatalogSelects() {
   const rawEvents = store.state.catalog?.events || [];
-  const byLabel = new Map();
+  const byKey = new Map();
   for (const ev of rawEvents) {
-    const lbl = ev.country_name === ev.location ? `${ev.country_name} GP` : `${ev.country_name} — ${ev.location}`;
-    const existing = byLabel.get(lbl);
-    if (!existing) {
-      byLabel.set(lbl, { ev, lbl });
+    const isTest = Boolean(ev.is_testing) || isTestingEvent(ev);
+    let lbl;
+    if (isTest) {
+      const shortDt = formatTestingDateShort(ev.date_start || ev.sessions?.[0]?.date_start);
+      const baseName = ev.country_name ? `${ev.country_name} Testing` : (ev.meeting_name || 'Testing');
+      lbl = shortDt ? `${baseName} (${shortDt})` : baseName;
+      byKey.set(`testing:${ev.meeting_key}`, { ev, lbl, isTest: true });
     } else {
-      const hasRaceNew = (ev.sessions || []).some(isRace);
-      const hasRaceOld = (existing.ev.sessions || []).some(isRace);
-      if (hasRaceNew && !hasRaceOld) byLabel.set(lbl, { ev, lbl });
+      lbl = ev.country_name === ev.location ? `${ev.country_name} GP` : `${ev.country_name} — ${ev.location}`;
+      const existing = byKey.get(lbl);
+      if (!existing) {
+        byKey.set(lbl, { ev, lbl, isTest: false });
+      } else {
+        const hasRaceNew = (ev.sessions || []).some(isRace);
+        const hasRaceOld = (existing.ev.sessions || []).some(isRace);
+        if (hasRaceNew && !hasRaceOld) byKey.set(lbl, { ev, lbl, isTest: false });
+      }
     }
   }
-  const events = Array.from(byLabel.values()).map((x) => x.ev);
-  if (els.catalogCountBadge) els.catalogCountBadge.textContent = `${events.length} GPs`;
+  const entries = Array.from(byKey.values());
+  const events = entries.map((x) => x.ev);
+  const gpCount = entries.filter((x) => !x.isTest).length;
+  if (els.catalogCountBadge) els.catalogCountBadge.textContent = `${gpCount} GPs`;
   if (!events.length) {
     els.eventSelect.innerHTML = '<option value="">No events found</option>';
     els.sessionSelect.innerHTML = '<option value="">No sessions</option>';
     return;
   }
-  els.eventSelect.innerHTML = Array.from(byLabel.values()).map(({ ev, lbl }) => {
+  els.eventSelect.innerHTML = entries.map(({ ev, lbl }) => {
     return `<option value="${ev.meeting_key}" ${Number(ev.meeting_key) === Number(store.state.meetingKey) ? 'selected' : ''}>${escapeHtml(lbl)}</option>`;
   }).join('');
   const activeEv = events.find((e) => Number(e.meeting_key) === Number(store.state.meetingKey)) || events[0];
@@ -834,13 +916,23 @@ async function refreshAnalysis({ keepLoading = false } = {}) {
   setStatus('Analyzing pace & wear…', true);
   showError('');
   try {
-    const analysis = await fetchSessionAnalysis(sessionKey, { drivers: selectedDrivers, fuelEffect, iqrK, pitLoss }, analysisAbort.signal);
+    const analysis = await withTransientRetry(
+      () => fetchSessionAnalysis(sessionKey, { drivers: selectedDrivers, fuelEffect, iqrK, pitLoss }, analysisAbort.signal),
+      {
+        signal: analysisAbort.signal,
+        onRetry: (nextAttempt, maxAttempts) => {
+          setStatus(`Upstream busy — retrying analysis (${nextAttempt}/${maxAttempts})…`, true);
+          showError('');
+        },
+      },
+    );
+    showError('');
     store.update({ analysis }, { syncUrl: true, notify: false });
     updateBanner();
     store.update({}, { syncUrl: false, notify: true });
     renderStrategy();
     setSkeletonLoading(skeletonTargets, false);
-    if (!keepLoading) setStatus('Ready', false);
+    if (!keepLoading || !(analysis.laps || []).length) setStatus('Ready', false);
     return true;
   } catch (err) {
     setSkeletonLoading(skeletonTargets, false);
@@ -852,6 +944,27 @@ async function refreshAnalysis({ keepLoading = false } = {}) {
     }
     return false;
   }
+}
+
+async function compareFastestLapsWithRetry(opts = {}) {
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    await telCtrl.compareFastestLaps(opts);
+    const hasTel = Boolean(store.state.telemetry?.laps?.length);
+    if (hasTel) {
+      showError('');
+      return true;
+    }
+    const errTxt = els.errorBannerText ? els.errorBannerText.textContent : (els.errorBanner?.textContent || '');
+    const hasErr = Boolean(errTxt && !els.errorBanner?.classList.contains('hidden'));
+    if (!hasErr || attempt >= maxAttempts || !isTransientError(errTxt)) {
+      return false;
+    }
+    setStatus(`Upstream busy — retrying telemetry (${attempt + 1}/${maxAttempts})…`, true);
+    showError('');
+    await sleepWithAbort(750 * attempt);
+  }
+  return Boolean(store.state.telemetry?.laps?.length);
 }
 
 async function syncAnalysisAndTelemetry({ autoCompare = true } = {}) {
@@ -869,17 +982,39 @@ async function syncAnalysisAndTelemetry({ autoCompare = true } = {}) {
   const ok = await refreshAnalysis({ keepLoading: autoCompare });
   if (!ok) return;
   if (autoCompare) {
-    await telCtrl.compareFastestLaps({ scroll: false, switchView: false });
+    await compareFastestLapsWithRetry({ scroll: false, switchView: false });
   }
 }
 
 async function loadSession(sessionKey, { autoTel = false } = {}) {
-  const mySeq = ++sessionLoadSeq;
+  const targetKey = Number(sessionKey);
+  if (sessionInFlight && sessionInFlight.sessionKey === targetKey && sessionInFlight.autoTel === Boolean(autoTel)) {
+    return sessionInFlight.promise;
+  }
+  const run = (async () => {
+    const mySeq = ++sessionLoadSeq;
+  if (Number(sessionKey) !== Number(store.state.sessionKey)) {
+    analysisAbort?.abort();
+    store.update({ sessionKey: Number(sessionKey), driversRoster: [], analysis: null, telemetryLapIds: [], telemetry: null }, { syncUrl: false, notify: false });
+    updateBanner();
+    renderStrategy();
+    telCtrl?.clearComparison({ syncUrl: false });
+  }
   setStatus('Loading drivers…', true);
   showError('');
   drawDrivers({ loading: true });
   try {
-    const resp = await fetchSessionDrivers(sessionKey);
+    const resp = await withTransientRetry(
+      () => fetchSessionDrivers(sessionKey),
+      {
+        onRetry: (nextAttempt, maxAttempts) => {
+          if (mySeq === sessionLoadSeq) {
+            setStatus(`Upstream busy — retrying drivers (${nextAttempt}/${maxAttempts})…`, true);
+            showError('');
+          }
+        },
+      },
+    );
     if (mySeq !== sessionLoadSeq) return;
     const roster = (resp.drivers || []).map((d) => ({
       ...d, driver_number: Number(d.driver_number),
@@ -912,23 +1047,44 @@ async function loadSession(sessionKey, { autoTel = false } = {}) {
       }
     }
     if (!active.length && roster.length) active = valid.has(14) && valid.has(55) ? [14, 55] : roster.slice(0, Math.min(2, roster.length)).map((d) => d.driver_number);
-    store.update({ sessionKey: Number(sessionKey), driversRoster: roster, selectedDrivers: active, explicitDriversFromUrl: false });
+    const activeSet = new Set(active.map(Number));
+    const consistentLapIds = (store.state.telemetryLapIds || []).filter((id) => activeSet.has(Number(String(id).split(':')[0])));
+    store.update({
+      sessionKey: Number(sessionKey),
+      driversRoster: roster,
+      selectedDrivers: active,
+      telemetryLapIds: consistentLapIds,
+      explicitDriversFromUrl: false,
+    });
     drawDrivers();
-    const shouldAutoCompare = !autoTel && active.length > 0;
-    const ok = await refreshAnalysis({ keepLoading: Boolean((autoTel && store.state.telemetryLapIds.length) || shouldAutoCompare) });
+    const shouldAutoCompare = (!autoTel || !consistentLapIds.length) && active.length > 0;
+    const ok = await refreshAnalysis({ keepLoading: Boolean((autoTel && consistentLapIds.length) || shouldAutoCompare) });
     if (!ok) return;
-    if (autoTel && store.state.telemetryLapIds.length) await telCtrl.refresh();
-    else if (shouldAutoCompare) await telCtrl.compareFastestLaps({ scroll: false, switchView: false });
+    if (autoTel && consistentLapIds.length) await telCtrl.refresh();
+    else if (shouldAutoCompare) await compareFastestLapsWithRetry({ scroll: false, switchView: false });
     else telCtrl.render();
+    showError('');
   } catch (err) {
     drawDrivers({ loading: false });
     setStatus('Error', false);
     showError(`Failed to load session ${sessionKey}: ${err.message}`);
   }
+  })();
+  sessionInFlight = { sessionKey: targetKey, autoTel: Boolean(autoTel), promise: run };
+  try {
+    return await run;
+  } finally {
+    if (sessionInFlight?.promise === run) sessionInFlight = null;
+  }
 }
 
-async function loadYearCatalog(year, { preserve = true, isSeasonSwitch = false } = {}) {
-  const prevFound = findEventBySession(store.state.catalog?.events, store.state.sessionKey);
+async function loadYearCatalog(year, { preserve = true, isSeasonSwitch = false, historyMode = 'replace' } = {}) {
+  const targetYear = Number(year);
+  if (!isSeasonSwitch && catalogInFlight && catalogInFlight.year === targetYear) {
+    return catalogInFlight.promise;
+  }
+  const run = (async () => {
+    const prevFound = findEventBySession(store.state.catalog?.events, store.state.sessionKey);
   const requestedSessionKey = store.state.sessionKey;
   const explicitSessionFromUrl = store.state.explicitSessionFromUrl;
   setStatus(`Loading ${year} catalog…`, true);
@@ -941,7 +1097,16 @@ async function loadYearCatalog(year, { preserve = true, isSeasonSwitch = false }
     if (els.banner) els.banner.textContent = `${year} Season • Loading…`;
   }
   try {
-    const catalog = await fetchCatalog(year);
+    const catalog = await withTransientRetry(
+      () => fetchCatalog(year),
+      {
+        onRetry: (nextAttempt, maxAttempts) => {
+          setStatus(`Upstream busy — retrying ${year} catalog (${nextAttempt}/${maxAttempts})…`, true);
+          showError('');
+        },
+      },
+    );
+    showError('');
     const events = catalog.events || [];
     let picked = preserve && requestedSessionKey ? findEventBySession(events, requestedSessionKey) : null;
     if (picked) {
@@ -981,9 +1146,9 @@ async function loadYearCatalog(year, { preserve = true, isSeasonSwitch = false }
       meetingKey: picked?.meetingKey ?? null, sessionKey: picked?.sessionKey ?? null,
       explicitSessionFromUrl: false,
       ...(changed ? { driversRoster: [], analysis: null, telemetryLapIds: [], telemetry: null } : {}),
-    });
+    }, { historyMode });
     renderCatalogSelects();
-    if (picked?.sessionKey) await loadSession(picked.sessionKey, { autoTel: !changed });
+    if (picked?.sessionKey) await loadSession(picked.sessionKey, { autoTel: !changed && store.state.telemetryLapIds.length > 0 });
     else {
       drawDrivers({ loading: false });
       setStatus('No sessions', false);
@@ -993,11 +1158,18 @@ async function loadYearCatalog(year, { preserve = true, isSeasonSwitch = false }
     setStatus('Error', false);
     showError(`Failed to load ${year} season catalog: ${err.message}`);
   }
+  })();
+  catalogInFlight = { year: targetYear, promise: run };
+  try {
+    return await run;
+  } finally {
+    if (catalogInFlight?.promise === run) catalogInFlight = null;
+  }
 }
 
 function bindEvents() {
   for (const b of els.viewTabs) {
-    b.addEventListener('click', () => { store.update({ viewMode: b.dataset.view }); applyViewMode(b.dataset.view, { scrollTop: true }); });
+    b.addEventListener('click', () => { store.update({ viewMode: b.dataset.view }, { historyMode: 'push' }); applyViewMode(b.dataset.view, { scrollTop: true }); });
     if (b.dataset.view === 'sim') {
       b.addEventListener('mouseenter', () => simCtrl?.prefetchActive());
       b.addEventListener('focus', () => simCtrl?.prefetchActive());
@@ -1006,8 +1178,11 @@ function bindEvents() {
   els.themeToggle?.addEventListener('click', () => { const n = store.state.theme === 'dark' ? 'light' : 'dark'; store.update({ theme: n }, { syncUrl: false }); applyTheme(n); });
   els.shareLinkBtn?.addEventListener('click', () => copyShareLink(showToast));
   els.exportCsvBtn?.addEventListener('click', () => exportCleanedCsv(showToast));
-  els.noticeDismissBtn?.addEventListener('click', () => showNotice(''));
-  els.yearSelect?.addEventListener('change', (e) => loadYearCatalog(Number.parseInt(e.target.value, 10), { preserve: true, isSeasonSwitch: true }));
+  els.noticeDismissBtn?.addEventListener('click', () => {
+    store.update({ urlWarnings: [] }, { syncUrl: false, notify: false });
+    showNotice('');
+  });
+  els.yearSelect?.addEventListener('change', (e) => loadYearCatalog(Number.parseInt(e.target.value, 10), { preserve: true, isSeasonSwitch: true, historyMode: 'push' }));
   els.eventSelect?.addEventListener('change', async (e) => {
     const meetingKey = Number.parseInt(e.target.value, 10);
     const ev = (store.state.catalog?.events || []).find((x) => Number(x.meeting_key) === meetingKey);
@@ -1018,7 +1193,7 @@ function bindEvents() {
     showError('');
     analysisAbort?.abort();
     topDriversAbort?.abort();
-    store.update({ meetingKey, sessionKey: race.session_key, driversRoster: [], analysis: null, telemetryLapIds: [], telemetry: null });
+    store.update({ meetingKey, sessionKey: race.session_key, driversRoster: [], analysis: null, telemetryLapIds: [], telemetry: null }, { historyMode: 'push' });
     renderCatalogSelects();
     renderStrategy();
     telCtrl?.clearComparison({ syncUrl: false });
@@ -1031,7 +1206,7 @@ function bindEvents() {
     showError('');
     analysisAbort?.abort();
     topDriversAbort?.abort();
-    store.update({ sessionKey: k, driversRoster: [], analysis: null, telemetryLapIds: [], telemetry: null });
+    store.update({ sessionKey: k, driversRoster: [], analysis: null, telemetryLapIds: [], telemetry: null }, { historyMode: 'push' });
     updateBanner();
     renderStrategy();
     telCtrl?.clearComparison({ syncUrl: false });
@@ -1052,7 +1227,10 @@ function bindEvents() {
       cur.push(dNum);
     }
     topDriversAbort?.abort();
-    store.update({ selectedDrivers: cur });
+    if (cur.length > 0) showNotice('');
+    const curSet = new Set(cur.map(Number));
+    const keptLaps = (store.state.telemetryLapIds || []).filter((id) => curSet.has(Number(String(id).split(':')[0])));
+    store.update({ selectedDrivers: cur, telemetryLapIds: keptLaps }, { historyMode: 'push' });
     drawDrivers();
     await syncAnalysisAndTelemetry();
   });
@@ -1062,12 +1240,25 @@ function bindEvents() {
     topDriversAbort = new AbortController();
     setStatus('Finding top 2 drivers…', true);
     setButtonProgress(els.resetDriversBtn, true, 'Finding…');
+    showNotice('');
     showError('');
     try {
-      const resp = await fetchTopDrivers(store.state.sessionKey, 2, topDriversAbort.signal);
+      const resp = await withTransientRetry(
+        () => fetchTopDrivers(store.state.sessionKey, 2, topDriversAbort.signal),
+        {
+          signal: topDriversAbort.signal,
+          onRetry: (nextAttempt, maxAttempts) => {
+            setStatus(`Upstream busy — retrying Top 2 (${nextAttempt}/${maxAttempts})…`, true);
+            showError('');
+          },
+        },
+      );
       const topIds = (resp.driver_numbers || []).map(Number).filter((n) => Number.isFinite(n));
       const fallback = store.state.driversRoster.slice(0, 2).map((d) => d.driver_number);
-      store.update({ selectedDrivers: topIds.length ? topIds : fallback });
+      const nextDrivers = topIds.length ? topIds : fallback;
+      const nextSet = new Set(nextDrivers.map(Number));
+      const keptLaps = (store.state.telemetryLapIds || []).filter((id) => nextSet.has(Number(String(id).split(':')[0])));
+      store.update({ selectedDrivers: nextDrivers, telemetryLapIds: keptLaps }, { historyMode: 'push' });
       drawDrivers();
       await syncAnalysisAndTelemetry();
     } catch (err) {
@@ -1084,7 +1275,7 @@ function bindEvents() {
     onShortPress: () => showToast('Hold Clear briefly to clear drivers'),
     onConfirm: async () => {
       topDriversAbort?.abort();
-      store.update({ selectedDrivers: [] });
+      store.update({ selectedDrivers: [], telemetryLapIds: [] }, { historyMode: 'push' });
       drawDrivers();
       await syncAnalysisAndTelemetry();
     },
@@ -1160,9 +1351,40 @@ function bindEvents() {
     const activeTab = els.viewTabs.find((b) => b.classList.contains('active'));
     glideTabPill(activeTab?.closest('.view-switcher'), activeTab, { animate: false });
   });
+  window.addEventListener('popstate', async () => {
+    const prevYear = store.state.year;
+    const prevSession = store.state.sessionKey;
+    const prevDrivers = store.state.selectedDrivers.join(',');
+    const prevLaps = store.state.telemetryLapIds.join(',');
+    store.initFromUrl();
+    if (els.yearSelect) els.yearSelect.value = String(store.state.year);
+    if (els.fuelToggle) els.fuelToggle.checked = Boolean(store.state.fuelCorrectionEnabled);
+    if (els.fuelSlider) els.fuelSlider.value = Number(store.state.fuelEffect).toFixed(3);
+    if (els.fuelValueLabel) els.fuelValueLabel.textContent = store.state.fuelCorrectionEnabled ? `${Number(store.state.fuelEffect).toFixed(3)} s/lap` : 'OFF (Raw)';
+    if (els.outliersToggle) els.outliersToggle.checked = Boolean(store.state.showOutliers);
+    if (els.pitLossInput) els.pitLossInput.value = Number(store.state.pitLoss).toFixed(1);
+    applyViewMode(store.state.viewMode, { animatePill: false });
+    if (Number(store.state.year) !== Number(prevYear)) {
+      await loadYearCatalog(store.state.year, { preserve: true, isSeasonSwitch: false, historyMode: 'replace' });
+    } else if (Number(store.state.sessionKey) !== Number(prevSession)) {
+      const ev = findEventBySession(store.state.catalog?.events, store.state.sessionKey)?.event;
+      if (ev) store.update({ meetingKey: ev.meeting_key }, { syncUrl: false, notify: false });
+      renderCatalogSelects();
+      await loadSession(store.state.sessionKey, { autoTel: store.state.telemetryLapIds.length > 0 });
+    } else if (store.state.selectedDrivers.join(',') !== prevDrivers || store.state.telemetryLapIds.join(',') !== prevLaps) {
+      drawDrivers();
+      await syncAnalysisAndTelemetry({ autoCompare: !store.state.telemetryLapIds.length });
+      if (store.state.telemetryLapIds.length) await telCtrl.refresh();
+    }
+    if (store.state.urlWarnings?.length) {
+      appendNotice(store.state.urlWarnings.join(' '));
+    }
+  });
 }
 
 async function bootstrap() {
+  if (bootstrapStarted) return;
+  bootstrapStarted = true;
   store.initFromUrl();
   if (store.state.urlWarnings?.length) {
     showNotice(store.state.urlWarnings.join(' '));
@@ -1189,8 +1411,8 @@ async function bootstrap() {
   bindEvents();
   renderEasyCornerInsights();
   await loadYearCatalog(store.state.year, { preserve: true });
-  if (!store.state.telemetryLapIds.length && store.state.analysis?.laps?.length) {
-    await telCtrl.compareFastestLaps({ scroll: false });
+  if (store.state.urlWarnings?.length) {
+    appendNotice(store.state.urlWarnings.join(' '));
   }
   const idlePrefetch = () => simCtrl?.prefetchActive();
   if (typeof window.requestIdleCallback === 'function') {

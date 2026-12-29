@@ -1176,6 +1176,482 @@ def test_lap_index_partial_degrade_on_auxiliary_failure():
     assert len(body["laps"]) == 11
 
 
+class _SessionDistanceStub(StubOpenF1Client):
+    """Stub with configurable session metadata, per-driver max lap, and bulk session laps."""
+
+    def __init__(
+        self,
+        *,
+        session_type: str = "Race",
+        session_name: str = "Race",
+        pair_max_lap: int = 57,
+        session_max_lap: int = 57,
+        fail_session_laps: bool = False,
+    ) -> None:
+        super().__init__()
+        self._session_type = session_type
+        self._session_name = session_name
+        self._pair_max_lap = pair_max_lap
+        self._session_max_lap = session_max_lap
+        self._fail_session_laps = fail_session_laps
+        self.session_laps_calls = 0
+
+    def get_session_by_key(self, session_key: int):
+        return {
+            "session_key": session_key,
+            "session_type": self._session_type,
+            "session_name": self._session_name,
+        }
+
+    def get_stints(self, session_key: int, driver_number: int):
+        return [
+            {
+                "stint_number": 1,
+                "lap_start": 1,
+                "lap_end": self._pair_max_lap,
+                "compound": "MEDIUM",
+                "tyre_age_at_start": 0,
+            }
+        ]
+
+    def get_laps(self, session_key: int, driver_number: int):
+        t0 = datetime(2025, 3, 2, 15, 0, 0, tzinfo=timezone.utc)
+        offset = 0.2 if driver_number == 81 else 0.0
+        return [
+            {
+                "lap_number": i,
+                "date_start": (t0 + timedelta(seconds=i * 92)).isoformat(),
+                "lap_duration": round(91.5 + offset + 0.04 * i, 3),
+                "duration_sector_1": 29.5,
+                "duration_sector_2": 39.0,
+                "duration_sector_3": round(23.0 + offset + 0.04 * i, 3),
+                "is_pit_out_lap": False,
+            }
+            for i in range(1, self._pair_max_lap + 1)
+        ]
+
+    def get_session_laps(self, session_key: int):
+        import requests
+
+        self.session_laps_calls += 1
+        if self._fail_session_laps:
+            raise requests.HTTPError("429 Too Many Requests")
+        rows = [
+            {"driver_number": 1, "lap_number": self._session_max_lap, "lap_duration": 91.2},
+            # Trailing zero-duration/null lap should not inflate session distance
+            {"driver_number": 1, "lap_number": self._session_max_lap + 1, "lap_duration": None},
+            {"driver_number": 4, "lap_number": self._pair_max_lap, "lap_duration": 92.1},
+        ]
+        return rows
+
+
+def test_retired_pair_race_distance_explicit_semantics():
+    stub = _SessionDistanceStub(session_type="Race", session_name="Race", pair_max_lap=32, session_max_lap=57)
+    client = TestClient(create_app(stub))
+
+    for path in (
+        "/api/sessions/9693/analysis?drivers=4,81",
+        "/api/sessions/9693/lap-index?drivers=4,81",
+        "/api/sessions/9693/lap-replay?drivers=4,81&lap=1",
+    ):
+        res = client.get(path)
+        assert res.status_code == 200
+        body = res.json()
+        assert body["session_total_laps"] == 57
+        assert body["comparison_total_laps"] == 32
+        assert body["total_laps"] == 57
+        assert body["total_laps_source"] == "session"
+        if path.endswith("lap-index?drivers=4,81"):
+            assert len(body["laps"]) == 32
+
+
+def test_finisher_pair_race_distance_equality():
+    stub = _SessionDistanceStub(session_type="Race", session_name="Race", pair_max_lap=57, session_max_lap=57)
+    client = TestClient(create_app(stub))
+    res = client.get("/api/sessions/7953/analysis?drivers=4,81")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["session_total_laps"] == 57
+    assert body["comparison_total_laps"] == 57
+    assert body["total_laps"] == 57
+    assert body["total_laps_source"] == "session"
+
+
+def test_qualifying_semantics_use_comparison_only():
+    stub = _SessionDistanceStub(
+        session_type="Qualifying",
+        session_name="Qualifying",
+        pair_max_lap=17,
+        session_max_lap=24,
+    )
+    client = TestClient(create_app(stub))
+    res = client.get("/api/sessions/7768/analysis?drivers=4,81")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["session_total_laps"] is None
+    assert body["comparison_total_laps"] == 17
+    assert body["total_laps"] == 17
+    assert body["total_laps_source"] == "comparison"
+    assert stub.session_laps_calls == 0
+
+
+def test_sprint_semantics_use_session_distance():
+    stub = _SessionDistanceStub(
+        session_type="Race",
+        session_name="Sprint",
+        pair_max_lap=15,
+        session_max_lap=19,
+    )
+    client = TestClient(create_app(stub))
+    res = client.get("/api/sessions/9901/lap-index?drivers=4,81")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["session_total_laps"] == 19
+    assert body["comparison_total_laps"] == 15
+    assert body["total_laps"] == 19
+    assert body["total_laps_source"] == "session"
+
+
+def test_race_distance_comparison_fallback_when_bulk_fetch_fails():
+    stub = _SessionDistanceStub(
+        session_type="Race",
+        session_name="Race",
+        pair_max_lap=32,
+        session_max_lap=57,
+        fail_session_laps=True,
+    )
+    client = TestClient(create_app(stub))
+    for path in (
+        "/api/sessions/9693/analysis?drivers=4,81",
+        "/api/sessions/9693/lap-index?drivers=4,81",
+        "/api/sessions/9693/lap-replay?drivers=4,81&lap=1",
+    ):
+        res = client.get(path)
+        assert res.status_code == 200
+        body = res.json()
+        assert body["session_total_laps"] is None
+        assert body["comparison_total_laps"] == 32
+        assert body["total_laps"] == 32
+        assert body["total_laps_source"] == "comparison_fallback"
+
+
+def test_openf1_client_get_session_total_laps_caches_bulk_fetch(tmp_path):
+    from unittest.mock import MagicMock
+    from src.openf1_client import OpenF1Client
+
+    api = OpenF1Client(cache_dir=tmp_path, min_delay_s=0.0)
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = [
+        {"driver_number": 1, "lap_number": 57, "lap_duration": 90.4},
+        {"driver_number": 14, "lap_number": 32, "lap_duration": 91.1},
+        {"driver_number": 14, "lap_number": 33, "lap_duration": None},
+    ]
+    api.session.get = MagicMock(return_value=mock_resp)
+
+    assert api.get_session_total_laps(9693) == 57
+    assert api.get_session_total_laps(9693) == 57
+    assert api.session.get.call_count == 1
+    called_url = api.session.get.call_args[0][0]
+    assert "/v1/laps?session_key=9693" in called_url
+
+    # Fresh client instance reading from the same disk cache makes 0 HTTP requests
+    api2 = OpenF1Client(cache_dir=tmp_path, min_delay_s=0.0)
+    api2.session.get = MagicMock(side_effect=AssertionError("Should read from disk cache"))
+    assert api2.get_session_total_laps(9693) == 57
+
+
+def test_deleted_lap_parses_affected_driver_and_lap_from_message():
+    from src.analysis import get_race_control_lap_flags
+
+    class DeletedLapStub(StubOpenF1Client):
+        def get_race_control(self, session_key: int):
+            return [
+                {
+                    "lap_number": 55,
+                    "category": "Other",
+                    "flag": None,
+                    "driver_number": None,
+                    "message": "CAR 4 (NOR) TIME 1:35.257 DELETED - TRACK LIMITS AT TURN 7 LAP 50 19:28:08",
+                }
+            ]
+
+        def get_stints(self, session_key: int, driver_number: int):
+            return [{"stint_number": 1, "lap_start": 1, "lap_end": 57, "compound": "HARD", "tyre_age_at_start": 0}]
+
+        def get_laps(self, session_key: int, driver_number: int):
+            return [
+                {
+                    "lap_number": n,
+                    "lap_duration": 95.257 if n == 50 else 95.5,
+                    "duration_sector_1": 30.5,
+                    "duration_sector_2": 41.2,
+                    "duration_sector_3": 23.8,
+                    "is_pit_out_lap": False,
+                    "date_start": f"2023-03-05T16:{n // 60:02d}:{n % 60:02d}+00:00",
+                }
+                for n in range(48, 57)
+            ]
+
+    rc = DeletedLapStub().get_race_control(7953)
+    assert get_race_control_lap_flags(rc, 50, [4])["deleted"] is True
+    assert get_race_control_lap_flags(rc, 55, [4])["deleted"] is False
+    assert get_race_control_lap_flags(rc, 50, [81])["deleted"] is False
+
+    client = TestClient(create_app(DeletedLapStub()))
+    res = client.get("/api/sessions/7953/analysis?drivers=4,81")
+    assert res.status_code == 200
+    nor_laps = {l["lap_number"]: l for l in res.json()["laps"] if l["driver_number"] == 4}
+    assert nor_laps[50]["is_clean"] is False
+    assert nor_laps[50]["exclude_reason"] == "deleted_lap"
+    assert nor_laps[55]["is_clean"] is True
+
+
+def test_rolling_safety_car_start_and_local_clear_flags():
+    from src.analysis import extract_neutralized_spans, get_neutralized_laps, get_race_control_lap_flags
+
+    rc = [
+        {"lap_number": 1, "category": "Other", "flag": None, "scope": None, "message": "RACE WILL START BEHIND THE SAFETY CAR"},
+        {"lap_number": 1, "category": "Flag", "flag": "GREEN", "scope": "Track", "message": "GREEN LIGHT - PIT EXIT OPEN"},
+        {"lap_number": 2, "category": "Flag", "flag": "CLEAR", "scope": "Sector", "message": "CLEAR IN TRACK SECTOR 11"},
+        {"lap_number": 4, "category": "Other", "flag": None, "scope": None, "message": "ROLLING START"},
+        {"lap_number": 10, "category": "SafetyCar", "flag": None, "scope": "Track", "message": "VIRTUAL SAFETY CAR DEPLOYED"},
+        {"lap_number": 11, "category": "Flag", "flag": "CLEAR", "scope": "Sector", "message": "CLEAR IN TRACK SECTOR 4"},
+        {"lap_number": 12, "category": "SafetyCar", "flag": None, "scope": "Track", "message": "VIRTUAL SAFETY CAR ENDING"},
+    ]
+    spans = extract_neutralized_spans(rc)
+    assert {"type": "sc", "start_lap": 1, "end_lap": 4} in spans
+    assert {"type": "vsc", "start_lap": 10, "end_lap": 12} in spans
+    assert {1, 2, 3, 4, 10, 11, 12} <= get_neutralized_laps(rc)
+    assert get_race_control_lap_flags(rc, 3)["safety_car"] is True
+    assert get_race_control_lap_flags(rc, 11)["vsc"] is True
+
+
+def test_pit_corroboration_removes_phantom_l1_pit_keeps_verified_l12():
+    class SpaVerStub(StubOpenF1Client):
+        def get_drivers(self, session_key: int):
+            return [
+                {"driver_number": 1, "name_acronym": "VER", "full_name": "Max Verstappen", "team_name": "Red Bull Racing", "team_colour": "3671C6"},
+                {"driver_number": 4, "name_acronym": "NOR", "full_name": "Lando Norris", "team_name": "McLaren", "team_colour": "FF8000"},
+            ]
+
+        def get_session_by_key(self, session_key: int):
+            return {"session_key": session_key, "session_type": "Race", "session_name": "Race"}
+
+        def get_stints(self, session_key: int, driver_number: int):
+            if driver_number == 1:
+                return [
+                    {"stint_number": 1, "lap_start": 1, "lap_end": 1, "compound": "INTERMEDIATE", "tyre_age_at_start": 0},
+                    {"stint_number": 2, "lap_start": 2, "lap_end": 12, "compound": "MEDIUM", "tyre_age_at_start": 0},
+                    {"stint_number": 3, "lap_start": 13, "lap_end": 15, "compound": "MEDIUM", "tyre_age_at_start": 0},
+                ]
+            return [{"stint_number": 1, "lap_start": 1, "lap_end": 15, "compound": "MEDIUM", "tyre_age_at_start": 0}]
+
+        def get_pit(self, session_key: int, driver_number: int | None = None):
+            if driver_number in (None, 1):
+                return [{"session_key": session_key, "driver_number": 1, "lap_number": 12, "pit_duration": 25.9}]
+            return []
+
+        def get_laps(self, session_key: int, driver_number: int):
+            return [
+                {
+                    "lap_number": n,
+                    "lap_duration": 110.0,
+                    "is_pit_out_lap": (driver_number == 1 and n == 13),
+                    "date_start": f"2025-07-27T14:{n:02d}:00+00:00",
+                }
+                for n in range(1, 16)
+            ]
+
+    client = TestClient(create_app(SpaVerStub()))
+    res = client.get("/api/sessions/9939/lap-index?drivers=1,4")
+    assert res.status_code == 200
+    pit_events = [ev for ev in res.json()["events"] if ev["type"] == "pit" and ev["driver_number"] == 1]
+    assert [ev["lap"] for ev in pit_events] == [12]
+
+
+def test_testing_lap_above_120_loads_and_session_bound_enforced():
+    class Testing141Stub(StubOpenF1Client):
+        def get_session_by_key(self, session_key: int):
+            return {"session_key": session_key, "session_type": "Practice", "session_name": "Day 3"}
+
+        def get_stints(self, session_key: int, driver_number: int):
+            return [{"stint_number": 1, "lap_start": 1, "lap_end": 141, "compound": "MEDIUM", "tyre_age_at_start": 0}]
+
+        def get_laps(self, session_key: int, driver_number: int):
+            return [
+                {
+                    "lap_number": n,
+                    "lap_duration": 94.342 if n == 124 else 95.0,
+                    "date_start": "2026-02-20T12:00:00+00:00",
+                }
+                for n in range(1, 142)
+            ]
+
+    client = TestClient(create_app(Testing141Stub()))
+    ok = client.get("/api/sessions/11468/lap-replay?drivers=4,81&lap=124")
+    assert ok.status_code == 200
+    assert ok.json()["lap"] == 124
+    too_high = client.get("/api/sessions/11468/lap-replay?drivers=4,81&lap=142")
+    assert too_high.status_code == 422
+
+
+def test_corner_insights_use_actual_sector_boundaries():
+    from src.analysis import compute_corner_minisector_insights
+
+    n = 100
+    tel = {
+        "reference_lap_id": "14:50",
+        "laps": [
+            {
+                "lap_id": "14:50",
+                "driver_code": "ALO",
+                "team_colour": "#229971",
+                "distance_pct": [float(i) for i in range(n)],
+                "elapsed_s": [float(i) * 0.9 for i in range(n)],
+                "speed": [250.0] * n,
+            },
+            {
+                "lap_id": "55:50",
+                "driver_code": "SAI",
+                "team_colour": "#da291c",
+                "distance_pct": [float(i) for i in range(n)],
+                "elapsed_s": [float(i) * 0.91 for i in range(n)],
+                "speed": [248.0] * n,
+            },
+        ],
+    }
+    res = compute_corner_minisector_insights(tel, num_minisectors=25, top_n=25, sector_boundaries_pct=(25.0, 75.0))
+    by_mini = {s["minisector"]: s for s in res["segments"]}
+    # Minisector 8 spans ~28%-32%, which is Sector 2 under (25, 75) instead of Sector 1 under equal thirds
+    assert by_mini[8]["sector"] == 2
+    # Minisector 18 spans ~68%-72%, which is Sector 2 under (25, 75) instead of Sector 3 under equal thirds
+    assert by_mini[18]["sector"] == 2
+
+
+def test_interior_missing_lap_duration_preserves_later_cumulative_timing():
+    import pandas as pd
+    from src.analysis import compute_race_trace
+
+    df = pd.DataFrame(
+        [
+            {"driver_code": "VER", "lap_number": 1, "lap_duration": 95.0, "date_start": "2025-01-01T14:00:00+00:00"},
+            {"driver_code": "VER", "lap_number": 2, "lap_duration": 92.0, "date_start": "2025-01-01T14:01:35+00:00"},
+            {"driver_code": "VER", "lap_number": 3, "lap_duration": None, "date_start": "2025-01-01T14:03:07+00:00"},
+            {"driver_code": "VER", "lap_number": 4, "lap_duration": 91.0, "date_start": "2025-01-01T14:04:39+00:00"},
+        ]
+    )
+    out = compute_race_trace(df).set_index("lap_number")
+    assert pd.isna(out.loc[3, "cumulative_time_s"])
+    assert pd.notna(out.loc[4, "cumulative_time_s"])
+    assert round(float(out.loc[4, "cumulative_time_s"]), 3) == 370.0
+
+
+def test_catalog_separates_2026_testing_meetings_and_excludes_from_gp_count():
+    class TestingCatalogStub(StubOpenF1Client):
+        def get_sessions_for_year(self, year: int):
+            return [
+                {
+                    "meeting_key": 1304,
+                    "meeting_name": "Pre-Season Testing",
+                    "session_key": 11460,
+                    "session_name": "Day 1",
+                    "session_type": "Practice",
+                    "country_name": "Bahrain",
+                    "location": "Bahrain",
+                    "circuit_short_name": "Sakhir",
+                    "circuit_key": 63,
+                    "date_start": "2026-02-11T07:00:00+00:00",
+                    "is_cancelled": False,
+                },
+                {
+                    "meeting_key": 1305,
+                    "meeting_name": "Pre-Season Testing",
+                    "session_key": 11468,
+                    "session_name": "Day 3",
+                    "session_type": "Practice",
+                    "country_name": "Bahrain",
+                    "location": "Bahrain",
+                    "circuit_short_name": "Sakhir",
+                    "circuit_key": 63,
+                    "date_start": "2026-02-20T07:00:00+00:00",
+                    "is_cancelled": False,
+                },
+                {
+                    "meeting_key": 1306,
+                    "meeting_name": "Australian Grand Prix",
+                    "session_key": 11500,
+                    "session_name": "Race",
+                    "session_type": "Race",
+                    "country_name": "Australia",
+                    "location": "Melbourne",
+                    "circuit_short_name": "Melbourne",
+                    "circuit_key": 10,
+                    "date_start": "2026-03-08T04:00:00+00:00",
+                    "is_cancelled": False,
+                },
+            ]
+
+    client = TestClient(create_app(TestingCatalogStub()))
+    res = client.get("/api/catalog?year=2026")
+    assert res.status_code == 200
+    body = res.json()
+    assert [e["meeting_key"] for e in body["events"]] == [1304, 1305, 1306]
+    assert body["gp_count"] == 1
+    assert body["events"][0]["is_testing"] is True
+    assert body["events"][1]["is_testing"] is True
+    assert body["events"][2]["is_testing"] is False
+
+
+def test_empty_laps_session_returns_zero_totals_across_analysis_index_and_replay():
+    class EmptyLapsStub(StubOpenF1Client):
+        def get_sessions_for_year(self, year: int):
+            return [
+                {
+                    "meeting_key": 1269,
+                    "meeting_name": "Azerbaijan Grand Prix",
+                    "session_key": 9900,
+                    "session_name": "Qualifying",
+                    "session_type": "Qualifying",
+                    "country_name": "Azerbaijan",
+                    "location": "Baku",
+                    "circuit_short_name": "Baku",
+                    "circuit_key": 144,
+                    "date_start": "2025-09-20T12:00:00+00:00",
+                    "is_cancelled": False,
+                }
+            ]
+
+        def get_laps(self, session_key: int, driver_number=None):
+            return []
+
+        def get_stints(self, session_key: int, driver_number=None):
+            return []
+
+        def get_pit(self, session_key: int, driver_number=None):
+            return []
+
+        def get_race_control(self, session_key: int):
+            return []
+
+    client = TestClient(create_app(EmptyLapsStub()))
+    for path, expect_laps_key in [
+        ("/api/sessions/9900/analysis?drivers=4,81", True),
+        ("/api/sessions/9900/lap-index?drivers=4,81", True),
+        ("/api/sessions/9900/lap-replay?drivers=4,81&lap=1", False),
+    ]:
+        res = client.get(path)
+        assert res.status_code == 200, f"{path} failed: {res.status_code} {res.text}"
+        body = res.json()
+        assert body["total_laps"] == 0
+        assert body["comparison_total_laps"] == 0
+        assert body["session_total_laps"] is None
+        if expect_laps_key:
+            assert body["laps"] == []
+
+
+
+
 
 
 
