@@ -557,6 +557,54 @@ def test_cross_view_lap_time_and_gap_arithmetic_consistency():
     assert round(sorted_laps[1]["gap_to_ref_s"], 3) == expected_gap
 
 
+def test_lap_index_includes_replay_events():
+    client = TestClient(create_app(StubOpenF1Client()))
+    res = client.get("/api/sessions/7953/lap-index?drivers=4,81")
+    assert res.status_code == 200
+    body = res.json()
+    assert "events" in body
+    assert isinstance(body["events"], list)
+    for ev in body["events"]:
+        assert {"lap", "end_lap", "type", "driver_code", "driver_number", "detail"} <= set(ev.keys())
+        assert ev["type"] in {"pit", "sc", "vsc", "flag"}
+
+
+def test_compute_corner_minisector_insights():
+    from src.analysis import compute_corner_minisector_insights
+
+    tel = {
+        "reference_lap_id": "14:50",
+        "laps": [
+            {
+                "lap_id": "14:50",
+                "driver_code": "ALO",
+                "team_colour": "#358C75",
+                "distance_pct": [i * 4.0 for i in range(26)],
+                "elapsed_s": [i * 3.8 for i in range(26)],
+                "speed": [200 + (i % 5) * 15 for i in range(26)],
+                "x": [float(i * 10) for i in range(26)],
+                "y": [float((i % 4) * 5) for i in range(26)],
+            },
+            {
+                "lap_id": "55:37",
+                "driver_code": "SAI",
+                "team_colour": "#F91536",
+                "distance_pct": [i * 4.0 for i in range(26)],
+                "elapsed_s": [i * 3.85 for i in range(26)],
+                "speed": [195 + (i % 5) * 14 for i in range(26)],
+                "x": [float(i * 10) for i in range(26)],
+                "y": [float((i % 4) * 5) for i in range(26)],
+            },
+        ],
+    }
+    res = compute_corner_minisector_insights(tel, top_n=6)
+    assert res["has_insights"] is True
+    assert len(res["segments"]) == 6
+    assert res["segments"][0]["abs_delta_s"] >= res["segments"][1]["abs_delta_s"]
+    assert res["segments"][0]["label"].startswith("Sector ")
+    assert compute_corner_minisector_insights({"laps": [tel["laps"][0]]})["has_insights"] is False
+
+
 def test_more_than_two_drivers_rejected_with_400():
     client = TestClient(create_app(StubOpenF1Client()))
 

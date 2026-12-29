@@ -624,3 +624,210 @@ def sanitize_records(obj: Any) -> Any:
     except (TypeError, ValueError):
         pass
     return obj
+
+
+def _normalize_track_points(
+    xs: list[float],
+    ys: list[float],
+    max_points: int = 90,
+) -> tuple[list[float], list[float], list[int]]:
+    """Normalize track X/Y coordinates into [0, 1] and return downsampled indices."""
+    n = min(len(xs), len(ys))
+    if n < 2:
+        return [], [], []
+    valid_x = [float(xs[i]) for i in range(n)]
+    valid_y = [float(ys[i]) for i in range(n)]
+    min_x, max_x = min(valid_x), max(valid_x)
+    min_y, max_y = min(valid_y), max(valid_y)
+    span = max(max_x - min_x, max_y - min_y, 1e-6)
+    pad_x = (span - (max_x - min_x)) * 0.5
+    pad_y = (span - (max_y - min_y)) * 0.5
+
+    norm_x = [round((x - min_x + pad_x) / span, 4) for x in valid_x]
+    # Flip Y for SVG screen coordinates (top-left origin)
+    norm_y = [round(1.0 - ((y - min_y + pad_y) / span), 4) for y in valid_y]
+
+    if n <= max_points:
+        indices = list(range(n))
+    else:
+        indices = sorted({int(round(i * (n - 1) / (max_points - 1))) for i in range(max_points)})
+
+    return [norm_x[i] for i in indices], [norm_y[i] for i in indices], indices
+
+
+def compute_corner_minisector_insights(
+    telemetry: dict[str, Any] | None,
+    num_minisectors: int = 25,
+    top_n: int = 5,
+) -> dict[str, Any]:
+    """Compute ranked corner/minisector gain/loss insights from aligned telemetry laps.
+
+    Uses honest sector + minisector percentage labels (e.g.
+    ``Sector 1 · Minisector 4 (12%–16%)``) without inventing corner names.
+    """
+    empty: dict[str, Any] = {
+        "has_insights": False,
+        "reference_lap_id": None,
+        "comparison_lap_id": None,
+        "total_lap_delta_s": None,
+        "max_abs_delta_s": None,
+        "track_outline": {"has_coordinates": False, "x": [], "y": []},
+        "segments": [],
+    }
+    if not isinstance(telemetry, dict):
+        return empty
+
+    laps = telemetry.get("laps") or []
+    if len(laps) < 2:
+        return empty
+
+    ref_id = telemetry.get("reference_lap_id")
+    ref_lap = next((l for l in laps if str(l.get("lap_id")) == str(ref_id)), laps[0])
+    cmp_lap = next((l for l in laps if l is not ref_lap), None)
+    if cmp_lap is None:
+        return empty
+
+    ref_elapsed = ref_lap.get("elapsed_s") or []
+    cmp_elapsed = cmp_lap.get("elapsed_s") or []
+    n_pts = min(len(ref_elapsed), len(cmp_elapsed))
+    if n_pts < 4:
+        return empty
+
+    ref_speed = ref_lap.get("speed") or []
+    cmp_speed = cmp_lap.get("speed") or []
+    dist_pct = ref_lap.get("distance_pct") or [
+        (i * 100.0) / max(1, n_pts - 1) for i in range(n_pts)
+    ]
+
+    coord_source = (
+        ref_lap
+        if (ref_lap.get("x") is not None and ref_lap.get("y") is not None)
+        else (
+            cmp_lap
+            if (cmp_lap.get("x") is not None and cmp_lap.get("y") is not None)
+            else None
+        )
+    )
+    has_coords = (
+        coord_source is not None
+        and len(coord_source.get("x") or []) >= n_pts
+        and len(coord_source.get("y") or []) >= n_pts
+    )
+
+    if has_coords:
+        raw_x = [float(coord_source["x"][i]) for i in range(n_pts)]
+        raw_y = [float(coord_source["y"][i]) for i in range(n_pts)]
+        min_x, max_x = min(raw_x), max(raw_x)
+        min_y, max_y = min(raw_y), max(raw_y)
+        span = max(max_x - min_x, max_y - min_y, 1e-6)
+        pad_x = (span - (max_x - min_x)) * 0.5
+        pad_y = (span - (max_y - min_y)) * 0.5
+        full_norm_x = [round((x - min_x + pad_x) / span, 4) for x in raw_x]
+        full_norm_y = [round(1.0 - ((y - min_y + pad_y) / span), 4) for y in raw_y]
+        out_x, out_y, _ = _normalize_track_points(raw_x, raw_y, max_points=90)
+        track_outline = {"has_coordinates": True, "x": out_x, "y": out_y}
+    else:
+        full_norm_x = []
+        full_norm_y = []
+        track_outline = {"has_coordinates": False, "x": [], "y": []}
+
+    n_seg = max(1, min(int(num_minisectors), n_pts - 1))
+    edges = np.linspace(0, n_pts - 1, n_seg + 1, dtype=int)
+
+    ref_code = str(ref_lap.get("driver_code") or ref_lap.get("driver_number") or "REF")
+    cmp_code = str(cmp_lap.get("driver_code") or cmp_lap.get("driver_number") or "CMP")
+    ref_color = str(ref_lap.get("team_colour") or "#da291c")
+    cmp_color = str(cmp_lap.get("team_colour") or "#06b6d4")
+
+    segments: list[dict[str, Any]] = []
+    for seg_idx in range(n_seg):
+        start_i = int(edges[seg_idx])
+        end_i = int(edges[seg_idx + 1])
+        if end_i <= start_i:
+            continue
+
+        ref_seg_s = float(ref_elapsed[end_i]) - float(ref_elapsed[start_i])
+        cmp_seg_s = float(cmp_elapsed[end_i]) - float(cmp_elapsed[start_i])
+        # Positive delta_s => ref_lap was faster (gained time) in this minisector
+        delta_s = cmp_seg_s - ref_seg_s
+        abs_delta_s = abs(delta_s)
+
+        ref_ahead = delta_s >= 0.0
+        winner_code = ref_code if ref_ahead else cmp_code
+        loser_code = cmp_code if ref_ahead else ref_code
+        winner_color = ref_color if ref_ahead else cmp_color
+        winner_lap_id = str(ref_lap.get("lap_id")) if ref_ahead else str(cmp_lap.get("lap_id"))
+
+        pct_start = float(dist_pct[start_i]) if start_i < len(dist_pct) else (seg_idx * 100.0 / n_seg)
+        pct_end = float(dist_pct[end_i]) if end_i < len(dist_pct) else ((seg_idx + 1) * 100.0 / n_seg)
+        pct_mid = 0.5 * (pct_start + pct_end)
+        sector = 1 if pct_mid < 33.34 else (2 if pct_mid < 66.67 else 3)
+        minisector = seg_idx + 1
+        label = f"Sector {sector} · Minisector {minisector} ({int(round(pct_start))}%–{int(round(pct_end))}%)"
+
+        r_spd = [float(ref_speed[i]) for i in range(start_i, end_i + 1) if i < len(ref_speed) and ref_speed[i] is not None]
+        c_spd = [float(cmp_speed[i]) for i in range(start_i, end_i + 1) if i < len(cmp_speed) and cmp_speed[i] is not None]
+
+        ref_avg_spd = round(sum(r_spd) / len(r_spd), 1) if r_spd else None
+        cmp_avg_spd = round(sum(c_spd) / len(c_spd), 1) if c_spd else None
+        ref_max_spd = round(max(r_spd), 1) if r_spd else None
+        cmp_max_spd = round(max(c_spd), 1) if c_spd else None
+        ref_min_spd = round(min(r_spd), 1) if r_spd else None
+        cmp_min_spd = round(min(c_spd), 1) if c_spd else None
+
+        seg_entry: dict[str, Any] = {
+            "index": seg_idx,
+            "sector": sector,
+            "minisector": minisector,
+            "label": label,
+            "pct_start": round(pct_start, 1),
+            "pct_end": round(pct_end, 1),
+            "start_index": start_i,
+            "end_index": end_i,
+            "delta_s": round(delta_s, 4),
+            "abs_delta_s": round(abs_delta_s, 4),
+            "ref_segment_s": round(ref_seg_s, 4),
+            "cmp_segment_s": round(cmp_seg_s, 4),
+            "winner_lap_id": winner_lap_id,
+            "winner_driver_code": winner_code,
+            "loser_driver_code": loser_code,
+            "winner_team_colour": winner_color,
+            "ref_driver_code": ref_code,
+            "cmp_driver_code": cmp_code,
+            "ref_avg_speed_kmh": ref_avg_spd,
+            "cmp_avg_speed_kmh": cmp_avg_spd,
+            "ref_max_speed_kmh": ref_max_spd,
+            "cmp_max_speed_kmh": cmp_max_spd,
+            "ref_min_speed_kmh": ref_min_spd,
+            "cmp_min_speed_kmh": cmp_min_spd,
+            "speed_trace": {
+                "ref_speed_kmh": [round(v, 1) for v in r_spd],
+                "cmp_speed_kmh": [round(v, 1) for v in c_spd],
+            },
+            "track_segment": {
+                "x": full_norm_x[start_i : end_i + 1] if has_coords else [],
+                "y": full_norm_y[start_i : end_i + 1] if has_coords else [],
+            },
+        }
+        segments.append(seg_entry)
+
+    segments.sort(key=lambda s: (-s["abs_delta_s"], s["minisector"]))
+    for rank_idx, seg in enumerate(segments, start=1):
+        seg["rank"] = rank_idx
+
+    max_abs = max((s["abs_delta_s"] for s in segments), default=0.0)
+    total_delta = float(cmp_elapsed[n_pts - 1]) - float(ref_elapsed[n_pts - 1])
+
+    return {
+        "has_insights": bool(segments),
+        "reference_lap_id": str(ref_lap.get("lap_id")),
+        "comparison_lap_id": str(cmp_lap.get("lap_id")),
+        "ref_driver_code": ref_code,
+        "cmp_driver_code": cmp_code,
+        "ref_team_colour": ref_color,
+        "cmp_team_colour": cmp_color,
+        "total_lap_delta_s": round(total_delta, 4),
+        "max_abs_delta_s": round(max_abs, 4),
+        "track_outline": track_outline,
+        "segments": segments[: max(1, int(top_n))],
+    }

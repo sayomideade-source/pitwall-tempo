@@ -482,6 +482,184 @@ def _resolve_stint_for_lap(stints: list[dict[str, Any]], lap_number: int) -> dic
     return {"compound": None, "tyre_age": None, "is_pit_in": False, "is_pit_out": False}
 
 
+def _build_replay_events(
+    driver_numbers: list[int],
+    roster_by_num: dict[int, dict[str, Any]],
+    stints_by_drv: dict[int, list[dict[str, Any]]],
+    race_control: list[dict[str, Any]],
+    total_laps: int,
+) -> list[dict[str, Any]]:
+    """Build sorted replay-synced events (pit stops, SC/VSC spans, flags/deletions)."""
+    events: list[dict[str, Any]] = []
+    drv_set = {int(d) for d in driver_numbers}
+
+    # 1. Pit stops derived from consecutive stint transitions for selected drivers
+    for drv_num in driver_numbers:
+        stints = sorted(
+            [s for s in (stints_by_drv.get(drv_num) or []) if s.get("stint_number") is not None],
+            key=lambda s: int(s["stint_number"]),
+        )
+        drv_code = str(roster_by_num.get(drv_num, {}).get("driver_code") or drv_num)
+        for idx in range(len(stints) - 1):
+            prev_stint = stints[idx]
+            next_stint = stints[idx + 1]
+            raw_pit_lap = (
+                prev_stint.get("lap_end")
+                if prev_stint.get("lap_end") is not None
+                else next_stint.get("lap_start")
+            )
+            if raw_pit_lap is None:
+                continue
+            pit_lap = int(raw_pit_lap)
+            if pit_lap < 1 or (total_laps > 0 and pit_lap > total_laps):
+                continue
+            raw_end = next_stint.get("lap_start")
+            end_lap = int(raw_end) if raw_end is not None else pit_lap
+            if total_laps > 0:
+                end_lap = min(total_laps, max(pit_lap, end_lap))
+            from_comp = str(prev_stint.get("compound") or "").strip().upper()
+            to_comp = str(next_stint.get("compound") or "").strip().upper()
+            if from_comp and to_comp:
+                detail = f"Pit Stop: {from_comp} \u2192 {to_comp}"
+            elif to_comp:
+                detail = f"Pit Stop: \u2192 {to_comp}"
+            else:
+                detail = "Pit Stop"
+            events.append(
+                {
+                    "lap": pit_lap,
+                    "end_lap": end_lap,
+                    "type": "pit",
+                    "driver_code": drv_code,
+                    "driver_number": int(drv_num),
+                    "detail": detail,
+                }
+            )
+
+    # 2. Safety Car / VSC spans and race-control flags/deletions
+    rc_with_lap = sorted(
+        [e for e in (race_control or []) if e.get("lap_number") is not None],
+        key=lambda e: (int(e.get("lap_number", 0)), str(e.get("date") or "")),
+    )
+    active_sc = False
+    sc_start: int | None = None
+    active_vsc = False
+    vsc_start: int | None = None
+    max_rc_lap = int(rc_with_lap[-1]["lap_number"]) if rc_with_lap else 0
+
+    def _emit_neutralized(kind: str, start_l: int, end_l: int) -> None:
+        if start_l < 1 or (total_laps > 0 and start_l > total_laps):
+            return
+        clamped_end = min(total_laps, end_l) if total_laps > 0 else end_l
+        clamped_end = max(start_l, clamped_end)
+        label = "Safety Car" if kind == "sc" else "Virtual Safety Car"
+        span_txt = f"L{start_l}\u2013L{clamped_end}" if clamped_end > start_l else f"L{start_l}"
+        events.append(
+            {
+                "lap": start_l,
+                "end_lap": clamped_end,
+                "type": kind,
+                "driver_code": None,
+                "driver_number": None,
+                "detail": f"{label} ({span_txt})",
+            }
+        )
+
+    for ev in rc_with_lap:
+        cat = str(ev.get("category") or "").upper()
+        msg = str(ev.get("message") or "").upper()
+        lap = int(ev["lap_number"])
+
+        if "VIRTUAL SAFETY CAR" in msg or "VSC" in msg:
+            if "DEPLOYED" in msg:
+                if not active_vsc:
+                    active_vsc = True
+                    vsc_start = lap
+            elif "ENDING" in msg or "IN THIS LAP" in msg:
+                start_l = vsc_start if (active_vsc and vsc_start is not None) else lap
+                _emit_neutralized("vsc", start_l, lap)
+                active_vsc = False
+                vsc_start = None
+            elif not active_vsc:
+                _emit_neutralized("vsc", lap, lap)
+            continue
+
+        if cat == "SAFETYCAR" or "SAFETY CAR" in msg:
+            if "DEPLOYED" in msg:
+                if not active_sc:
+                    active_sc = True
+                    sc_start = lap
+            elif "ENDING" in msg or "IN THIS LAP" in msg:
+                start_l = sc_start if (active_sc and sc_start is not None) else lap
+                _emit_neutralized("sc", start_l, lap)
+                active_sc = False
+                sc_start = None
+            elif not active_sc:
+                _emit_neutralized("sc", lap, lap)
+            continue
+
+    if active_sc and sc_start is not None:
+        _emit_neutralized("sc", sc_start, max(sc_start, max_rc_lap))
+    if active_vsc and vsc_start is not None:
+        _emit_neutralized("vsc", vsc_start, max(vsc_start, max_rc_lap))
+
+    # 3. Deleted laps and notable flags
+    for ev in race_control or []:
+        cat = str(ev.get("category") or "").upper()
+        flag_val = str(ev.get("flag") or "").upper()
+        raw_msg = str(ev.get("message") or "").strip()
+        msg_up = raw_msg.upper()
+        if "VIRTUAL SAFETY CAR" in msg_up or "VSC" in msg_up or cat == "SAFETYCAR" or "SAFETY CAR" in msg_up:
+            continue
+
+        is_deleted = "DELETED" in msg_up
+        is_notable_flag = cat == "FLAG" and flag_val in ("RED", "YELLOW", "DOUBLE YELLOW", "CHEQUERED")
+        if not is_deleted and not is_notable_flag:
+            continue
+
+        ev_lap_raw = ev.get("lap_number")
+        if ev_lap_raw is not None:
+            ev_lap = int(ev_lap_raw)
+        else:
+            m = re.search(r"\bLAP\s+(\d+)\b", msg_up)
+            ev_lap = int(m.group(1)) if m else None
+        if ev_lap is None or ev_lap < 1 or (total_laps > 0 and ev_lap > total_laps):
+            continue
+
+        raw_drv = ev.get("driver_number")
+        ev_drv = int(raw_drv) if raw_drv is not None else None
+        if ev_drv is None:
+            car_match = re.search(r"\bCAR\s+(\d+)\b", msg_up)
+            if car_match:
+                ev_drv = int(car_match.group(1))
+        if is_deleted:
+            # Lap-time deletions are driver-specific; only emit for the 2 selected drivers
+            if ev_drv is None or ev_drv not in drv_set:
+                continue
+        elif ev_drv is not None and ev_drv not in drv_set:
+            continue
+        drv_code = (
+            str(roster_by_num.get(ev_drv, {}).get("driver_code") or ev_drv)
+            if ev_drv is not None
+            else None
+        )
+        detail = raw_msg or (f"{flag_val.title()} Flag" if is_notable_flag else "Lap Time Deleted")
+        events.append(
+            {
+                "lap": ev_lap,
+                "end_lap": ev_lap,
+                "type": "flag",
+                "driver_code": drv_code,
+                "driver_number": ev_drv,
+                "detail": detail,
+            }
+        )
+
+    type_order = {"sc": 0, "vsc": 1, "pit": 2, "flag": 3}
+    events.sort(key=lambda e: (int(e["lap"]), type_order.get(e["type"], 9), e.get("driver_number") or 0))
+    return events
+
+
 def _slugify(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", (value or "").strip().lower()).strip("-")
 
@@ -1249,10 +1427,19 @@ def create_app(
                 }
             )
 
+        events = _build_replay_events(
+            driver_numbers=driver_numbers,
+            roster_by_num=roster_by_num,
+            stints_by_drv=stints_by_drv,
+            race_control=race_control,
+            total_laps=int(total_laps),
+        )
+
         payload = {
             "total_laps": int(total_laps),
             "session_type": session_type,
             "laps": laps_out,
+            "events": events,
         }
         return JSONResponse(content=sanitize_records(payload), headers=api_cache_headers)
 

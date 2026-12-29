@@ -429,7 +429,9 @@ export class SimViewController {
     this._advancingLap = false;
     this._fetchError = null;
     this._lapTimeline = null;
+    this._lapEvents = [];
     this._lapIndexError = null;
+    this._lastLowerThirdKey = '';
     this._lapCache = new Map();
     this._inflightLaps = new Map();
     this._isScrubbing = false;
@@ -494,13 +496,68 @@ export class SimViewController {
           cursor: not-allowed !important;
           pointer-events: none !important;
         }
-        #sim-workspace .sim-scrubber-bar { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 8px 10px; background: #222222; border: 1px solid #303030; border-radius: 4px; }
-        #sim-workspace .sim-scrubber-input { flex: 1; accent-color: #da291c; cursor: pointer; height: 6px; }
+        #sim-workspace .sim-scrubber-bar { position: relative; display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 8px 10px; background: #222222; border: 1px solid #303030; border-radius: 4px; }
+        #sim-workspace .sim-scrubber-track-wrap { position: relative; flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 3px; min-width: 0; }
+        #sim-workspace .sim-scrubber-marker-strip { position: relative; height: 22px; margin: 0 7px; pointer-events: auto; z-index: 4; }
+        #sim-workspace .sim-scrubber-marker-strip:empty { display: none; }
+        #sim-workspace .sim-scrubber-rail-wrap { position: relative; height: 18px; width: 100%; display: flex; align-items: center; }
+        #sim-workspace .sim-scrubber-input { position: relative; z-index: 3; width: 100%; margin: 0; accent-color: #da291c; cursor: pointer; height: 6px; background: transparent; }
         #sim-workspace .sim-scrubber-input:focus-visible { outline: 2px solid #da291c; outline-offset: 4px; border-radius: 3px; }
+        #sim-workspace .sim-scrubber-bands-layer { position: absolute; left: 7px; right: 7px; top: 50%; height: 14px; transform: translateY(-50%); pointer-events: none; z-index: 2; }
+        #sim-workspace .sim-scrubber-band { position: absolute; top: 1px; height: 12px; border-radius: 2px; pointer-events: none; }
+        #sim-workspace .sim-scrubber-band.is-sc { background: rgba(234, 179, 8, 0.28); border-top: 2px solid rgba(234, 179, 8, 0.85); border-bottom: 2px solid rgba(234, 179, 8, 0.85); }
+        #sim-workspace .sim-scrubber-band.is-vsc { background: rgba(249, 115, 22, 0.24); border-top: 2px dashed rgba(249, 115, 22, 0.85); border-bottom: 2px dashed rgba(249, 115, 22, 0.85); }
+        #sim-workspace .sim-scrubber-span-btn { position: absolute; bottom: 0; height: 8px; border-radius: 2px; border: 1px solid rgba(234, 179, 8, 0.75); background: rgba(234, 179, 8, 0.32); padding: 0; cursor: pointer; pointer-events: auto; z-index: 4; transition: filter 180ms ease; }
+        #sim-workspace .sim-scrubber-span-btn.is-vsc { border-color: rgba(249, 115, 22, 0.8); background: rgba(249, 115, 22, 0.28); }
+        #sim-workspace .sim-scrubber-span-btn:hover,
+        #sim-workspace .sim-scrubber-span-btn:focus-visible { filter: brightness(1.25); outline: 2px solid #fde047; outline-offset: 1px; z-index: 6; }
+        #sim-workspace .sim-scrubber-marker { position: absolute; top: 50%; transform: translate(-50%, -50%); pointer-events: auto; z-index: 5; width: 20px; height: 20px; padding: 0; border-radius: 4px; border: 1px solid #444444; background: #181818; color: #f8fafc; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65); transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease; }
+        #sim-workspace .sim-scrubber-marker.is-pit { border-color: #38bdf8; color: #7dd3fc; }
+        #sim-workspace .sim-scrubber-marker.is-flag { border-color: #da291c; color: #fca5a5; }
+        #sim-workspace .sim-scrubber-marker:hover,
+        #sim-workspace .sim-scrubber-marker:focus-visible { transform: translate(-50%, -50%) scale(1.16); border-color: #ffffff; outline: 2px solid #da291c; outline-offset: 2px; z-index: 7; }
+        #sim-workspace .sim-scrubber-tooltip { position: absolute; top: calc(100% + 8px); bottom: auto; left: 50%; transform: translateX(-50%) translateY(-4px); opacity: 0; pointer-events: none; z-index: 40; min-width: 190px; max-width: 280px; padding: 8px 10px; border-radius: 4px; background: rgba(24, 24, 24, 0.96); border: 1px solid #383838; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6); transition: opacity 160ms ease, transform 160ms ease; }
+        #sim-workspace .sim-th-scrubber-bar .sim-scrubber-tooltip { top: auto; bottom: calc(100% + 8px); transform: translateX(-50%) translateY(4px); }
+        #sim-workspace .sim-scrubber-tooltip.is-visible { opacity: 1; transform: translateX(-50%) translateY(0); }
+        #sim-workspace .sim-tt-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; font-family: var(--font-mono); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; }
+        #sim-workspace .sim-tt-badge { padding: 1px 5px; border-radius: 2px; background: #262626; border: 1px solid #444; color: #f8fafc; }
+        #sim-workspace .sim-tt-badge.type-pit { border-color: #38bdf8; color: #7dd3fc; background: rgba(56, 189, 248, 0.14); }
+        #sim-workspace .sim-tt-badge.type-sc { border-color: #eab308; color: #fde047; background: rgba(234, 179, 8, 0.16); }
+        #sim-workspace .sim-tt-badge.type-vsc { border-color: #f97316; color: #fdba74; background: rgba(249, 115, 22, 0.16); }
+        #sim-workspace .sim-tt-badge.type-flag { border-color: #da291c; color: #fca5a5; background: rgba(218, 41, 28, 0.18); }
+        #sim-workspace .sim-tt-lap { color: #b0b0b0; font-variant-numeric: tabular-nums; }
+        #sim-workspace .sim-tt-drv { color: #ffffff; background: #303030; padding: 1px 5px; border-radius: 2px; }
+        #sim-workspace .sim-tt-detail { font-size: 11.5px; line-height: 1.35; color: #e5e7eb; }
         #sim-workspace .sim-scrubber-time { font-family: var(--font-mono); font-size: 11px; font-weight: 700; color: #b0b0b0; min-width: 108px; text-align: right; font-variant-numeric: tabular-nums; }
         #sim-workspace .sim-th-scrubber-bar { display: none; position: absolute; bottom: 12px; left: 12px; right: 12px; z-index: 25; align-items: center; gap: 10px; padding: 8px 12px; background: rgba(24, 24, 24, 0.90); border: 1px solid #303030; border-radius: 8px; backdrop-filter: blur(6px); }
         #sim-canvas-wrap.is-theatre .sim-th-scrubber-bar,
         #sim-canvas-wrap:fullscreen .sim-th-scrubber-bar { display: flex; }
+        #sim-workspace .sim-event-lower-third { position: absolute; bottom: 14px; left: 14px; z-index: 22; pointer-events: none; max-width: min(390px, calc(100% - 28px)); display: flex; align-items: stretch; background: rgba(24, 24, 24, 0.92); border: 1px solid #303030; border-radius: 4px; overflow: hidden; backdrop-filter: blur(8px); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55); opacity: 0; transform: translateY(10px); transition: opacity 200ms ease, transform 200ms ease; }
+        #sim-canvas-wrap.is-theatre .sim-event-lower-third,
+        #sim-canvas-wrap:fullscreen .sim-event-lower-third { bottom: 92px; left: 16px; }
+        #sim-canvas-wrap.has-th-tooltip .sim-event-lower-third { opacity: 0 !important; }
+        #sim-workspace .sim-event-lower-third.is-visible { opacity: 1; transform: translateY(0); }
+        #sim-workspace .sim-lt-accent { width: 4px; flex-shrink: 0; background: #da291c; }
+        #sim-workspace .sim-lt-accent.type-pit { background: #38bdf8; }
+        #sim-workspace .sim-lt-accent.type-sc { background: #eab308; }
+        #sim-workspace .sim-lt-accent.type-vsc { background: #f97316; }
+        #sim-workspace .sim-lt-accent.type-flag { background: #da291c; }
+        #sim-workspace .sim-lt-body { padding: 8px 12px; min-width: 0; }
+        #sim-workspace .sim-lt-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 3px; font-family: var(--font-mono); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; }
+        #sim-workspace .sim-lt-lap { color: #ffffff; font-variant-numeric: tabular-nums; }
+        #sim-workspace .sim-lt-detail { font-size: 12px; font-weight: 600; color: #f8fafc; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        @media (prefers-reduced-motion: reduce) {
+          #sim-workspace .sim-scrubber-band,
+          #sim-workspace .sim-scrubber-marker,
+          #sim-workspace .sim-scrubber-tooltip,
+          #sim-workspace .sim-event-lower-third {
+            transition: none !important;
+          }
+          #sim-workspace .sim-scrubber-tooltip,
+          #sim-workspace .sim-event-lower-third {
+            transform: none !important;
+          }
+        }
         #sim-workspace .sim-flags-banner { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; min-height: 22px; }
         #sim-workspace .sim-status-pill { font-family: var(--font-mono); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; padding: 2px 7px; border-radius: 2px; border: 1px solid #444444; background: #222222; color: #b0b0b0; }
         #sim-workspace .sim-status-pill.flag-pit { border-color: #38bdf8; color: #7dd3fc; background: rgba(56, 189, 248, 0.14); }
@@ -603,14 +660,43 @@ export class SimViewController {
       scrubBar.id = 'sim-scrubber-bar';
       scrubBar.className = 'sim-scrubber-bar';
       scrubBar.innerHTML = `
-        <input type="range" class="sim-scrubber-input" id="sim-scrubber" min="0" max="1000" step="1" value="0" tabindex="0" aria-label="Replay Timeline Scrubber" aria-valuemin="0" aria-valuemax="1000" aria-valuenow="0" aria-valuetext="0:00.0 of 0:00.0" />
+        <div class="sim-scrubber-track-wrap">
+          <div class="sim-scrubber-marker-strip" id="sim-scrubber-markers"></div>
+          <div class="sim-scrubber-rail-wrap">
+            <div class="sim-scrubber-bands-layer" id="sim-scrubber-bands"></div>
+            <input type="range" class="sim-scrubber-input" id="sim-scrubber" min="0" max="1000" step="1" value="0" tabindex="0" aria-label="Replay Timeline Scrubber" aria-valuemin="0" aria-valuemax="1000" aria-valuenow="0" aria-valuetext="0:00.0 of 0:00.0" />
+          </div>
+          <div class="sim-scrubber-tooltip" id="sim-scrubber-tooltip" role="tooltip"></div>
+        </div>
         <span class="sim-scrubber-time" id="sim-scrubber-time">0:00.0 / 0:00.0</span>
       `;
       colWrap.appendChild(scrubBar);
     }
     this.scrubberEl = document.getElementById('sim-scrubber');
+    this.scrubberMarkersEl = document.getElementById('sim-scrubber-markers');
+    this.scrubberBandsEl = document.getElementById('sim-scrubber-bands');
+    this.scrubberTooltipEl = document.getElementById('sim-scrubber-tooltip');
     this.scrubberTimeEl = document.getElementById('sim-scrubber-time');
     this.theatreBtn = document.getElementById('sim-theatre-btn');
+
+    if (this.canvasWrap && !document.getElementById('sim-event-lower-third')) {
+      const lt = document.createElement('div');
+      lt.id = 'sim-event-lower-third';
+      lt.className = 'sim-event-lower-third';
+      lt.setAttribute('aria-live', 'polite');
+      lt.innerHTML = `
+        <div class="sim-lt-accent" id="sim-lt-accent"></div>
+        <div class="sim-lt-body">
+          <div class="sim-lt-meta" id="sim-lt-meta"></div>
+          <div class="sim-lt-detail" id="sim-lt-detail"></div>
+        </div>
+      `;
+      this.canvasWrap.appendChild(lt);
+    }
+    this.lowerThirdEl = document.getElementById('sim-event-lower-third');
+    this.ltAccentEl = document.getElementById('sim-lt-accent');
+    this.ltMetaEl = document.getElementById('sim-lt-meta');
+    this.ltDetailEl = document.getElementById('sim-lt-detail');
 
     if (this.canvasWrap && !document.getElementById('sim-theatre-hud')) {
       const hud = document.createElement('div');
@@ -636,7 +722,14 @@ export class SimViewController {
       thScrub.id = 'sim-th-scrubber-bar';
       thScrub.className = 'sim-th-scrubber-bar';
       thScrub.innerHTML = `
-        <input type="range" class="sim-scrubber-input" id="sim-th-scrubber" min="0" max="1000" step="1" value="0" tabindex="0" aria-label="Theatre Replay Timeline Scrubber" aria-valuemin="0" aria-valuemax="1000" aria-valuenow="0" aria-valuetext="0:00.0 of 0:00.0" />
+        <div class="sim-scrubber-track-wrap">
+          <div class="sim-scrubber-marker-strip" id="sim-th-scrubber-markers"></div>
+          <div class="sim-scrubber-rail-wrap">
+            <div class="sim-scrubber-bands-layer" id="sim-th-scrubber-bands"></div>
+            <input type="range" class="sim-scrubber-input" id="sim-th-scrubber" min="0" max="1000" step="1" value="0" tabindex="0" aria-label="Theatre Replay Timeline Scrubber" aria-valuemin="0" aria-valuemax="1000" aria-valuenow="0" aria-valuetext="0:00.0 of 0:00.0" />
+          </div>
+          <div class="sim-scrubber-tooltip" id="sim-th-scrubber-tooltip" role="tooltip"></div>
+        </div>
         <span class="sim-scrubber-time" id="sim-th-scrubber-time">0:00.0 / 0:00.0</span>
       `;
       this.canvasWrap.appendChild(thScrub);
@@ -670,6 +763,9 @@ export class SimViewController {
     this.thContinuousBtn = document.getElementById('sim-th-continuous');
     this.thExitBtn = document.getElementById('sim-th-exit');
     this.thScrubberEl = document.getElementById('sim-th-scrubber');
+    this.thScrubberMarkersEl = document.getElementById('sim-th-scrubber-markers');
+    this.thScrubberBandsEl = document.getElementById('sim-th-scrubber-bands');
+    this.thScrubberTooltipEl = document.getElementById('sim-th-scrubber-tooltip');
     this.thScrubberTimeEl = document.getElementById('sim-th-scrubber-time');
     this.isTheatre = false;
 
@@ -931,6 +1027,8 @@ export class SimViewController {
       this._prefetchNextLaps();
     }
     this._updateFlagsBanner();
+    this._renderScrubberEvents();
+    this._updateLowerThirdBanner();
     this.draw(0);
   }
 
@@ -1019,10 +1117,13 @@ export class SimViewController {
       const raw = await fetchLapIndex(sessionKey, selectedDrivers.slice(0, 2), ctrl.signal);
       if (ctrl.signal.aborted) return;
       this._lapTimeline = buildLapIndexTimeline(raw);
+      this._lapEvents = Array.isArray(raw?.events) ? raw.events : [];
       if (this._lapTimeline.totalLaps > 0) {
         this.totalLaps = this._lapTimeline.totalLaps;
         this._updateLapDropdown();
       }
+      this._renderScrubberEvents();
+      this._updateLowerThirdBanner();
       this.draw(0);
     } catch (err) {
       if (err?.name === 'AbortError') {
@@ -1119,6 +1220,207 @@ export class SimViewController {
     return (store.state.selectedDrivers || []).length >= 2;
   }
 
+  _escHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  _getEventMeta(ev) {
+    const t = ev?.type || 'flag';
+    if (t === 'pit') return { cls: 'type-pit', markerCls: 'is-pit', badge: 'PIT STOP' };
+    if (t === 'sc') return { cls: 'type-sc', markerCls: 'is-sc', badge: 'SAFETY CAR' };
+    if (t === 'vsc') return { cls: 'type-vsc', markerCls: 'is-vsc', badge: 'VSC' };
+    return { cls: 'type-flag', markerCls: 'is-flag', badge: 'RACE CONTROL' };
+  }
+
+  _getEventFracRange(ev) {
+    const entries = this._lapTimeline?.entries;
+    const totalDur = Math.max(1, this._lapTimeline?.totalDuration || 1);
+    if (!entries?.length) return null;
+    const startLap = Math.max(1, Number(ev?.lap) || 1);
+    const endLap = Math.max(startLap, Number(ev?.end_lap) || startLap);
+    const startEntry = entries.find((e) => e.lap >= startLap) || entries[0];
+    const endEntry = entries.find((e) => e.lap >= endLap) || entries[entries.length - 1];
+    const startFrac = Math.max(0, Math.min(1, startEntry.cumStart / totalDur));
+    const endFrac = Math.max(startFrac, Math.min(1, endEntry.cumEnd / totalDur));
+    const seekSec = startEntry.cumStart + Math.min(0.05, Math.max(0.001, startEntry.duration * 0.1));
+    const seekFrac = Math.max(0, Math.min(1, seekSec / totalDur));
+    return { startFrac, endFrac, seekFrac };
+  }
+
+  _showScrubberTooltip(tooltipEl, ev, centerFrac) {
+    if (!tooltipEl || !ev) return;
+    const meta = this._getEventMeta(ev);
+    const startL = Number(ev.lap) || 1;
+    const endL = Number(ev.end_lap) || startL;
+    const lapTxt = endL > startL ? `L${startL}\u2013L${endL}` : `Lap ${startL}`;
+    const drvHtml = ev.driver_code
+      ? `<span class="sim-tt-drv">${this._escHtml(ev.driver_code)}${ev.driver_number ? ` #${this._escHtml(ev.driver_number)}` : ''}</span>`
+      : '';
+    tooltipEl.innerHTML = `
+      <div class="sim-tt-head">
+        <span class="sim-tt-badge ${meta.cls}">${meta.badge}</span>
+        <span class="sim-tt-lap">${lapTxt}</span>
+        ${drvHtml}
+      </div>
+      <div class="sim-tt-detail">${this._escHtml(ev.detail || meta.badge)}</div>
+    `;
+    const clampedPct = Math.max(14, Math.min(86, centerFrac * 100));
+    tooltipEl.style.left = `${clampedPct.toFixed(2)}%`;
+    tooltipEl.classList.add('is-visible');
+    if (tooltipEl === this.thScrubberTooltipEl) {
+      this.canvasWrap?.classList.add('has-th-tooltip');
+    }
+  }
+
+  _hideScrubberTooltip(tooltipEl) {
+    tooltipEl?.classList.remove('is-visible');
+    if (tooltipEl === this.thScrubberTooltipEl) {
+      this.canvasWrap?.classList.remove('has-th-tooltip');
+    }
+  }
+
+  _renderScrubberEvents() {
+    const groups = [
+      [this.scrubberMarkersEl, this.scrubberBandsEl, this.scrubberTooltipEl],
+      [this.thScrubberMarkersEl, this.thScrubberBandsEl, this.thScrubberTooltipEl],
+    ];
+    const active = this.continuous
+      && this.replayMode === 'lap'
+      && Boolean(this._lapTimeline?.entries?.length)
+      && Array.isArray(this._lapEvents)
+      && this._lapEvents.length > 0;
+
+    for (const [markerStrip, bandsLayer, tooltip] of groups) {
+      if (!markerStrip || !bandsLayer) continue;
+      this._hideScrubberTooltip(tooltip);
+      markerStrip.innerHTML = '';
+      bandsLayer.innerHTML = '';
+      if (!active) continue;
+
+      const pitSvg = '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2"/><path d="M8 2.5v2M8 11.5v2M2.5 8h2M11.5 8h2"/></svg>';
+      const flagSvg = '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 2.5v11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M4 3h8.5l-2 2.8 2 2.7H4V3z" fill="currentColor"/></svg>';
+
+      for (const ev of this._lapEvents) {
+        const range = this._getEventFracRange(ev);
+        if (!range) continue;
+        const meta = this._getEventMeta(ev);
+        const label = `${meta.badge} Lap ${ev.lap}${ev.driver_code ? ` ${ev.driver_code}` : ''}: ${ev.detail || ''}`;
+
+        if (ev.type === 'sc' || ev.type === 'vsc') {
+          const widthPct = Math.max(1.2, (range.endFrac - range.startFrac) * 100);
+          const band = document.createElement('div');
+          band.className = `sim-scrubber-band ${meta.markerCls}`;
+          band.style.left = `${(range.startFrac * 100).toFixed(2)}%`;
+          band.style.width = `${widthPct.toFixed(2)}%`;
+          bandsLayer.appendChild(band);
+
+          const spanBtn = document.createElement('button');
+          spanBtn.type = 'button';
+          spanBtn.className = `sim-scrubber-span-btn ${meta.markerCls}`;
+          spanBtn.style.left = `${(range.startFrac * 100).toFixed(2)}%`;
+          spanBtn.style.width = `${widthPct.toFixed(2)}%`;
+          spanBtn.setAttribute('aria-label', label);
+          const centerFrac = (range.startFrac + range.endFrac) / 2;
+          spanBtn.addEventListener('mouseenter', () => this._showScrubberTooltip(tooltip, ev, centerFrac));
+          spanBtn.addEventListener('focus', () => this._showScrubberTooltip(tooltip, ev, centerFrac));
+          spanBtn.addEventListener('mouseleave', () => this._hideScrubberTooltip(tooltip));
+          spanBtn.addEventListener('blur', () => this._hideScrubberTooltip(tooltip));
+          spanBtn.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') this._hideScrubberTooltip(tooltip);
+          });
+          spanBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this._onScrubberSeek(range.seekFrac);
+          });
+          markerStrip.appendChild(spanBtn);
+          continue;
+        }
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `sim-scrubber-marker ${meta.markerCls}`;
+        btn.style.left = `${(range.startFrac * 100).toFixed(2)}%`;
+        btn.setAttribute('aria-label', label);
+        btn.innerHTML = ev.type === 'pit' ? pitSvg : flagSvg;
+        btn.addEventListener('mouseenter', () => this._showScrubberTooltip(tooltip, ev, range.startFrac));
+        btn.addEventListener('focus', () => this._showScrubberTooltip(tooltip, ev, range.startFrac));
+        btn.addEventListener('mouseleave', () => this._hideScrubberTooltip(tooltip));
+        btn.addEventListener('blur', () => this._hideScrubberTooltip(tooltip));
+        btn.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') this._hideScrubberTooltip(tooltip);
+        });
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this._onScrubberSeek(range.seekFrac);
+        });
+        markerStrip.appendChild(btn);
+      }
+    }
+  }
+
+  _updateLowerThirdBanner() {
+    if (!this.lowerThirdEl) return;
+    const showContext = this.continuous
+      && this.replayMode === 'lap'
+      && this._hasTwoDrivers()
+      && Boolean(this._session)
+      && Array.isArray(this._lapEvents)
+      && this._lapEvents.length > 0;
+
+    if (!showContext) {
+      if (this._lastLowerThirdKey !== 'hidden') {
+        this._lastLowerThirdKey = 'hidden';
+        this.lowerThirdEl.classList.remove('is-visible');
+      }
+      return;
+    }
+
+    const curLap = Number(this._session?.lap || this.selectedLap || 1);
+    const matching = this._lapEvents.filter((ev) => {
+      const s = Number(ev.lap) || 1;
+      const e = Number(ev.end_lap) || s;
+      return curLap >= s && curLap <= e;
+    });
+
+    if (!matching.length) {
+      if (this._lastLowerThirdKey !== 'hidden') {
+        this._lastLowerThirdKey = 'hidden';
+        this.lowerThirdEl.classList.remove('is-visible');
+      }
+      return;
+    }
+
+    const priority = { sc: 0, vsc: 1, pit: 2, flag: 3 };
+    matching.sort((a, b) => (priority[a.type] ?? 9) - (priority[b.type] ?? 9));
+    const ev = matching[0];
+    const key = `${curLap}:${ev.type}:${ev.driver_number ?? ''}:${ev.detail ?? ''}`;
+    if (key === this._lastLowerThirdKey) return;
+    this._lastLowerThirdKey = key;
+
+    const meta = this._getEventMeta(ev);
+    if (this.ltAccentEl) {
+      this.ltAccentEl.className = `sim-lt-accent ${meta.cls}`;
+    }
+    if (this.ltMetaEl) {
+      const drvHtml = ev.driver_code
+        ? `<span class="sim-tt-drv">${this._escHtml(ev.driver_code)}</span>`
+        : '';
+      this.ltMetaEl.innerHTML = `
+        <span class="sim-lt-lap">LAP ${curLap}</span>
+        <span class="sim-tt-badge ${meta.cls}">${meta.badge}</span>
+        ${drvHtml}
+      `;
+    }
+    if (this.ltDetailEl) {
+      this.ltDetailEl.textContent = ev.detail || meta.badge;
+    }
+    this.lowerThirdEl.classList.add('is-visible');
+  }
+
   _updateLapDropdown() {
     if (!this.lapSelect) return;
     const total = Math.max(1, this.totalLaps || 1);
@@ -1169,8 +1471,11 @@ export class SimViewController {
       this._lastDriversKey = '';
       this._session = null;
       this._lapTimeline = null;
+      this._lapEvents = [];
       this._lapCache.clear();
       this._inflightLaps.clear();
+      this._renderScrubberEvents();
+      this._updateLowerThirdBanner();
       if (this.isTheatre) this.toggleTheatreMode(false);
       this._renderEmptyState('Select two drivers in the left panel to compare laps in 3D');
       return;
@@ -1186,9 +1491,12 @@ export class SimViewController {
       this._trackKey = '';
       this._worldTransform = null;
       this._lapTimeline = null;
+      this._lapEvents = [];
       this._lapIndexError = null;
       this._lapCache.clear();
       this._inflightLaps.clear();
+      this._renderScrubberEvents();
+      this._updateLowerThirdBanner();
       this.elapsedSec = 0;
       this.pause();
       const refLapNum = Number(store.state.telemetry?.laps?.[0]?.lap_number);
@@ -1980,6 +2288,7 @@ export class SimViewController {
     }
     if (this.scrubberTimeEl) this.scrubberTimeEl.textContent = timeLabel;
     if (this.thScrubberTimeEl) this.thScrubberTimeEl.textContent = timeLabel;
+    this._updateLowerThirdBanner();
 
     [
       [d1, s1, this.carEls[0]],

@@ -1,5 +1,5 @@
 import { fetchCatalog, fetchSessionDrivers, fetchSessionAnalysis, fetchTopDrivers } from './api.js';
-import { store, normalizeHexColor } from './state.js';
+import { store, normalizeHexColor, formatSignedDelta } from './state.js';
 import { StrategyChartsManager } from './charts.js';
 import { TelemetryChartsManager } from './telemetryCharts.js';
 import { TrackDominanceMap } from './trackMap.js';
@@ -112,7 +112,572 @@ function applyViewMode(mode, { animatePill = true, scrollTop = false } = {}) {
 }
 
 const simCtrl = new SimViewController();
+
+const CORNER_INSIGHTS_STYLE_ID = 'easy-corner-insights-styles';
+const CORNER_INSIGHTS_SECTION_ID = 'easy-corner-insights';
+
+function ensureCornerInsightsStyles() {
+  if (document.getElementById(CORNER_INSIGHTS_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = CORNER_INSIGHTS_STYLE_ID;
+  style.textContent = `
+    #easy-corner-insights {
+      position: relative;
+      background: var(--bg-surface, #222222);
+      border: 1px solid var(--border-subtle, #303030);
+      border-top: 2px solid #da291c;
+      border-radius: 6px;
+      padding: 16px 18px 18px;
+      box-shadow: var(--shadow-card, 0 8px 24px rgba(0, 0, 0, 0.45));
+      transition: opacity 220ms ease, transform 220ms ease;
+    }
+    [data-theme="light"] #easy-corner-insights {
+      background: #ffffff;
+      border-color: #e2e8f0;
+      border-top: 2px solid #da291c;
+      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.07);
+    }
+    #easy-corner-insights .eci-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+    #easy-corner-insights .eci-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: #da291c;
+      margin-bottom: 3px;
+    }
+    #easy-corner-insights .eci-eyebrow-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 1px;
+      background: #da291c;
+      display: inline-block;
+    }
+    #easy-corner-insights .eci-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 800;
+      letter-spacing: -0.015em;
+      color: var(--text-primary, #ffffff);
+    }
+    #easy-corner-insights .eci-subtitle {
+      margin: 2px 0 0;
+      font-size: 11.5px;
+      color: var(--text-secondary, #b0b0b0);
+    }
+    #easy-corner-insights .eci-driver-legend {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 5px 10px;
+      border-radius: 4px;
+      background: var(--bg-canvas, #181818);
+      border: 1px solid var(--border-subtle, #303030);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+    }
+    [data-theme="light"] #easy-corner-insights .eci-driver-legend {
+      background: #f8fafc;
+      border-color: #e2e8f0;
+    }
+    #easy-corner-insights .eci-legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      color: var(--text-primary, #ffffff);
+    }
+    #easy-corner-insights .eci-legend-swatch {
+      width: 10px;
+      height: 3px;
+      border-radius: 1px;
+      display: inline-block;
+    }
+    #easy-corner-insights .eci-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @media (max-width: 820px) {
+      #easy-corner-insights .eci-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+    #easy-corner-insights .eci-card {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 13px 14px;
+      border-radius: 4px;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.025) 0%, rgba(24, 24, 24, 0.85) 100%), var(--bg-canvas, #181818);
+      border: 1px solid var(--border-subtle, #303030);
+      border-left: 3px solid var(--eci-win-color, #da291c);
+      transition: transform 200ms ease, border-color 200ms ease, box-shadow 200ms ease;
+    }
+    [data-theme="light"] #easy-corner-insights .eci-card {
+      background: #f8fafc;
+      border-color: #e2e8f0;
+      border-left: 3px solid var(--eci-win-color, #da291c);
+    }
+    #easy-corner-insights .eci-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--border-strong, #444444);
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35);
+    }
+    [data-theme="light"] #easy-corner-insights .eci-card:hover {
+      box-shadow: 0 8px 18px rgba(15, 23, 42, 0.08);
+    }
+    #easy-corner-insights .eci-card.is-hero {
+      grid-column: 1 / -1;
+      padding: 16px 18px;
+      background: radial-gradient(circle at 95% 10%, rgba(218, 41, 28, 0.11), transparent 52%), var(--bg-canvas, #181818);
+      border-color: rgba(218, 41, 28, 0.42);
+      border-left: 4px solid var(--eci-win-color, #da291c);
+    }
+    [data-theme="light"] #easy-corner-insights .eci-card.is-hero {
+      background: radial-gradient(circle at 95% 10%, rgba(218, 41, 28, 0.07), transparent 55%), #ffffff;
+      border-color: rgba(218, 41, 28, 0.35);
+    }
+    #easy-corner-insights .eci-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    #easy-corner-insights .eci-rank-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+    #easy-corner-insights .eci-rank-badge {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      padding: 2px 7px;
+      border-radius: 2px;
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text-primary, #ffffff);
+      border: 1px solid var(--border-strong, #444444);
+      flex-shrink: 0;
+    }
+    [data-theme="light"] #easy-corner-insights .eci-rank-badge {
+      background: #e2e8f0;
+      color: #0f172a;
+      border-color: #cbd5e1;
+    }
+    #easy-corner-insights .eci-card.is-hero .eci-rank-badge {
+      background: #da291c;
+      color: #ffffff;
+      border-color: #da291c;
+    }
+    #easy-corner-insights .eci-seg-label {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-primary, #ffffff);
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    #easy-corner-insights .eci-card.is-hero .eci-seg-label {
+      font-size: 14.5px;
+    }
+    #easy-corner-insights .eci-delta-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 3px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+      background: rgba(24, 24, 24, 0.9);
+      border: 1px solid var(--eci-win-color, #da291c);
+      color: var(--text-primary, #ffffff);
+      flex-shrink: 0;
+    }
+    [data-theme="light"] #easy-corner-insights .eci-delta-badge {
+      background: #ffffff;
+      color: #0f172a;
+    }
+    #easy-corner-insights .eci-delta-driver {
+      color: var(--eci-win-color, #da291c);
+      font-weight: 800;
+    }
+    #easy-corner-insights .eci-visual-row {
+      display: grid;
+      grid-template-columns: 96px minmax(0, 1fr);
+      gap: 12px;
+      align-items: center;
+    }
+    #easy-corner-insights .eci-card.is-hero .eci-visual-row {
+      grid-template-columns: 128px minmax(0, 1fr);
+      gap: 16px;
+    }
+    @media (max-width: 520px) {
+      #easy-corner-insights .eci-visual-row,
+      #easy-corner-insights .eci-card.is-hero .eci-visual-row {
+        grid-template-columns: 1fr;
+      }
+    }
+    #easy-corner-insights .eci-track-box {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 6px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.02);
+      border: 1px solid var(--border-subtle, #303030);
+    }
+    [data-theme="light"] #easy-corner-insights .eci-track-box {
+      background: #ffffff;
+      border-color: #e2e8f0;
+    }
+    #easy-corner-insights .eci-track-svg {
+      width: 100%;
+      height: 76px;
+      display: block;
+    }
+    #easy-corner-insights .eci-card.is-hero .eci-track-svg {
+      height: 96px;
+    }
+    #easy-corner-insights .eci-metrics-col {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+    #easy-corner-insights .eci-bar-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    #easy-corner-insights .eci-bar-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-secondary, #b0b0b0);
+      font-variant-numeric: tabular-nums;
+    }
+    #easy-corner-insights .eci-bar-track {
+      height: 7px;
+      width: 100%;
+      border-radius: 2px;
+      background: rgba(255, 255, 255, 0.07);
+      overflow: hidden;
+    }
+    [data-theme="light"] #easy-corner-insights .eci-bar-track {
+      background: #e2e8f0;
+    }
+    #easy-corner-insights .eci-bar-fill {
+      height: 100%;
+      border-radius: 2px;
+      background: var(--eci-win-color, #da291c);
+      transition: width 260ms ease;
+    }
+    #easy-corner-insights .eci-spark-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    #easy-corner-insights .eci-spark-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-secondary, #b0b0b0);
+      font-variant-numeric: tabular-nums;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    #easy-corner-insights .eci-spark-svg {
+      width: 100%;
+      height: 36px;
+      display: block;
+    }
+    #easy-corner-insights .eci-card.is-hero .eci-spark-svg {
+      height: 46px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #easy-corner-insights,
+      #easy-corner-insights .eci-card,
+      #easy-corner-insights .eci-bar-fill {
+        transition: none !important;
+        transform: none !important;
+      }
+    }
+  `;
+  document.head.appendChild(style);
+}
+
+function computeCornerInsightsFromTelemetry(telemetry, numMinisectors = 25, topN = 6) {
+  const laps = telemetry?.laps || [];
+  if (laps.length < 2) return null;
+
+  const refLap = laps.find((l) => String(l.lap_id) === String(telemetry.reference_lap_id)) || laps[0];
+  const cmpLap = laps.find((l) => l !== refLap);
+  if (!cmpLap) return null;
+
+  const refElapsed = refLap.elapsed_s || [];
+  const cmpElapsed = cmpLap.elapsed_s || [];
+  const nPts = Math.min(refElapsed.length, cmpElapsed.length);
+  if (nPts < 4) return null;
+
+  const lapColors = resolveTelemetryLapColors(laps);
+  const refColor = lapColors[refLap.lap_id] || normalizeHexColor(refLap.team_colour, '#da291c');
+  const cmpColor = lapColors[cmpLap.lap_id] || normalizeHexColor(cmpLap.team_colour, '#06b6d4');
+  const refCode = String(refLap.driver_code || refLap.driver_number || 'REF');
+  const cmpCode = String(cmpLap.driver_code || cmpLap.driver_number || 'CMP');
+
+  const distPct = refLap.distance_pct || Array.from({ length: nPts }, (_, i) => (i * 100) / Math.max(1, nPts - 1));
+  const refSpeed = refLap.speed || [];
+  const cmpSpeed = cmpLap.speed || [];
+
+  const coordSource = (Array.isArray(refLap.x) && Array.isArray(refLap.y) && refLap.x.length >= nPts)
+    ? refLap
+    : ((Array.isArray(cmpLap.x) && Array.isArray(cmpLap.y) && cmpLap.x.length >= nPts) ? cmpLap : null);
+
+  let normX = [];
+  let normY = [];
+  let outlinePts = [];
+  if (coordSource) {
+    const rawX = coordSource.x.slice(0, nPts).map(Number);
+    const rawY = coordSource.y.slice(0, nPts).map(Number);
+    const minX = Math.min(...rawX);
+    const maxX = Math.max(...rawX);
+    const minY = Math.min(...rawY);
+    const maxY = Math.max(...rawY);
+    const span = Math.max(maxX - minX, maxY - minY, 1e-6);
+    const padX = (span - (maxX - minX)) * 0.5;
+    const padY = (span - (maxY - minY)) * 0.5;
+    normX = rawX.map((x) => (x - minX + padX) / span);
+    normY = rawY.map((y) => 1 - ((y - minY + padY) / span));
+    const maxOut = 90;
+    const step = nPts <= maxOut ? 1 : (nPts - 1) / (maxOut - 1);
+    for (let k = 0; k < Math.min(nPts, maxOut); k += 1) {
+      const idx = Math.min(nPts - 1, Math.round(k * step));
+      outlinePts.push([normX[idx], normY[idx]]);
+    }
+  }
+
+  const nSeg = Math.max(1, Math.min(numMinisectors, nPts - 1));
+  const segments = [];
+  for (let segIdx = 0; segIdx < nSeg; segIdx += 1) {
+    const startI = Math.floor((segIdx * (nPts - 1)) / nSeg);
+    const endI = Math.floor(((segIdx + 1) * (nPts - 1)) / nSeg);
+    if (endI <= startI) continue;
+
+    const refSegS = Number(refElapsed[endI]) - Number(refElapsed[startI]);
+    const cmpSegS = Number(cmpElapsed[endI]) - Number(cmpElapsed[startI]);
+    const deltaS = cmpSegS - refSegS;
+    const absDeltaS = Math.abs(deltaS);
+    if (!Number.isFinite(absDeltaS)) continue;
+
+    const refAhead = deltaS >= 0;
+    const winnerCode = refAhead ? refCode : cmpCode;
+    const loserCode = refAhead ? cmpCode : refCode;
+    const winnerColor = refAhead ? refColor : cmpColor;
+
+    const pctStart = Number(distPct[startI] ?? (segIdx * 100) / nSeg);
+    const pctEnd = Number(distPct[endI] ?? ((segIdx + 1) * 100) / nSeg);
+    const pctMid = 0.5 * (pctStart + pctEnd);
+    const sector = pctMid < 33.34 ? 1 : (pctMid < 66.67 ? 2 : 3);
+    const minisector = segIdx + 1;
+    const label = `Sector ${sector} · Minisector ${minisector} (${Math.round(pctStart)}%–${Math.round(pctEnd)}%)`;
+
+    const rSpd = refSpeed.slice(startI, endI + 1).map(Number).filter(Number.isFinite);
+    const cSpd = cmpSpeed.slice(startI, endI + 1).map(Number).filter(Number.isFinite);
+    const refAvgSpd = rSpd.length ? rSpd.reduce((a, b) => a + b, 0) / rSpd.length : null;
+    const cmpAvgSpd = cSpd.length ? cSpd.reduce((a, b) => a + b, 0) / cSpd.length : null;
+
+    segments.push({
+      index: segIdx,
+      sector,
+      minisector,
+      label,
+      pctStart,
+      pctEnd,
+      deltaS,
+      absDeltaS,
+      refSegS,
+      cmpSegS,
+      winnerCode,
+      loserCode,
+      winnerColor,
+      refAvgSpd,
+      cmpAvgSpd,
+      rSpd,
+      cSpd,
+      segX: normX.length ? normX.slice(startI, endI + 1) : [],
+      segY: normY.length ? normY.slice(startI, endI + 1) : [],
+    });
+  }
+
+  segments.sort((a, b) => (b.absDeltaS - a.absDeltaS) || (a.minisector - b.minisector));
+  const maxAbsDeltaS = segments.reduce((m, s) => Math.max(m, s.absDeltaS), 0);
+  return {
+    refCode,
+    cmpCode,
+    refColor,
+    cmpColor,
+    maxAbsDeltaS,
+    outlinePts,
+    segments: segments.slice(0, topN),
+  };
+}
+
+function buildMiniTrackSvg(outlinePts, segX, segY, pctStart, pctEnd, winColor, isLight) {
+  if (!outlinePts.length || !segX.length) {
+    const w = Math.max(4, pctEnd - pctStart);
+    const baseTrack = isLight ? '#cbd5e1' : 'rgba(255,255,255,0.16)';
+    return `<svg class="eci-track-svg" viewBox="0 0 100 40" aria-hidden="true">`
+      + `<rect x="6" y="17" width="88" height="6" rx="3" fill="${baseTrack}"/>`
+      + `<rect x="${(6 + (pctStart / 100) * 88).toFixed(1)}" y="15" width="${((w / 100) * 88).toFixed(1)}" height="10" rx="3" fill="${winColor}"/>`
+      + `</svg>`;
+  }
+  const pad = 8;
+  const size = 100 - pad * 2;
+  const toSvg = (nx, ny) => `${(pad + nx * size).toFixed(1)},${(pad + ny * size).toFixed(1)}`;
+  const outlineD = outlinePts.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${toSvg(x, y)}`).join(' ') + ' Z';
+  const segD = segX.map((x, i) => `${i === 0 ? 'M' : 'L'}${toSvg(x, segY[i])}`).join(' ');
+  const midIdx = Math.floor(segX.length / 2);
+  const [mx, my] = [pad + segX[midIdx] * size, pad + segY[midIdx] * size];
+  const baseStroke = isLight ? 'rgba(15,23,42,0.18)' : 'rgba(255,255,255,0.20)';
+
+  return `<svg class="eci-track-svg" viewBox="0 0 100 100" aria-hidden="true">`
+    + `<path d="${outlineD}" fill="none" stroke="${baseStroke}" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>`
+    + `<path d="${segD}" fill="none" stroke="${winColor}" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.28"/>`
+    + `<path d="${segD}" fill="none" stroke="${winColor}" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/>`
+    + `<circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="4.2" fill="${winColor}" stroke="#181818" stroke-width="1.5"/>`
+    + `</svg>`;
+}
+
+function buildSpeedSparklineSvg(rSpd, cSpd, refColor, cmpColor, isLight) {
+  if (rSpd.length < 2 || cSpd.length < 2) return '';
+  const all = [...rSpd, ...cSpd];
+  const minS = Math.min(...all);
+  const maxS = Math.max(...all);
+  const span = Math.max(8, maxS - minS);
+  const w = 180;
+  const h = 40;
+  const padY = 4;
+  const toPath = (arr) => arr.map((v, i) => {
+    const x = (i / Math.max(1, arr.length - 1)) * w;
+    const y = h - padY - ((v - minS) / span) * (h - padY * 2);
+    return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+  const gridCol = isLight ? 'rgba(15,23,42,0.08)' : 'rgba(255,255,255,0.08)';
+  return `<svg class="eci-spark-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">`
+    + `<line x1="0" y1="${(h / 2).toFixed(1)}" x2="${w}" y2="${(h / 2).toFixed(1)}" stroke="${gridCol}" stroke-dasharray="3 3" stroke-width="1"/>`
+    + `<path d="${toPath(cSpd)}" fill="none" stroke="${cmpColor}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity="0.88"/>`
+    + `<path d="${toPath(rSpd)}" fill="none" stroke="${refColor}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>`
+    + `</svg>`;
+}
+
+function renderEasyCornerInsights() {
+  ensureCornerInsightsStyles();
+  const easyWs = els.easyWorkspace || document.getElementById('easy-workspace');
+  if (!easyWs) return;
+
+  let section = document.getElementById(CORNER_INSIGHTS_SECTION_ID);
+  if (!section) {
+    section = document.createElement('section');
+    section.id = CORNER_INSIGHTS_SECTION_ID;
+    section.className = 'panel-card hidden';
+    section.setAttribute('aria-label', 'Key Corner and Minisector Insights');
+    easyWs.appendChild(section);
+  }
+
+  const selectedCount = (store.state.selectedDrivers || []).length;
+  const telemetry = store.state.telemetry;
+  if (selectedCount < 2 || !telemetry?.laps || telemetry.laps.length < 2) {
+    section.classList.add('hidden');
+    section.innerHTML = '';
+    return;
+  }
+
+  const insights = computeCornerInsightsFromTelemetry(telemetry, 25, 5);
+  if (!insights || !insights.segments.length) {
+    section.classList.add('hidden');
+    section.innerHTML = '';
+    return;
+  }
+
+  const isLight = store.state.theme === 'light';
+  const arrowSvg = '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg>';
+
+  const cardsHtml = insights.segments.map((seg, idx) => {
+    const isHero = idx === 0;
+    const barPct = insights.maxAbsDeltaS > 0 ? Math.max(8, Math.round((seg.absDeltaS / insights.maxAbsDeltaS) * 100)) : 50;
+    const deltaLabel = formatSignedDelta(seg.absDeltaS, 3);
+    const trackSvg = buildMiniTrackSvg(insights.outlinePts, seg.segX, seg.segY, seg.pctStart, seg.pctEnd, seg.winnerColor, isLight);
+    const sparkSvg = buildSpeedSparklineSvg(seg.rSpd, seg.cSpd, insights.refColor, insights.cmpColor, isLight);
+    const spdSummary = (seg.refAvgSpd !== null && seg.cmpAvgSpd !== null)
+      ? `${escapeHtml(insights.refCode)} ${seg.refAvgSpd.toFixed(0)} vs ${escapeHtml(insights.cmpCode)} ${seg.cmpAvgSpd.toFixed(0)} km/h avg`
+      : 'Speed telemetry unavailable';
+
+    return `<article class="eci-card${isHero ? ' is-hero' : ''}" style="--eci-win-color:${seg.winnerColor};">`
+      + `<div class="eci-card-top">`
+      + `<div class="eci-rank-group">`
+      + `<span class="eci-rank-badge">${isHero ? '#1 KEY SWING' : `#${idx + 1}`}</span>`
+      + `<span class="eci-seg-label" title="${escapeHtml(seg.label)}">${escapeHtml(seg.label)}</span>`
+      + `</div>`
+      + `<span class="eci-delta-badge">${arrowSvg}<span class="eci-delta-driver">${escapeHtml(seg.winnerCode)}</span><span>${escapeHtml(deltaLabel)}</span></span>`
+      + `</div>`
+      + `<div class="eci-visual-row">`
+      + `<div class="eci-track-box">${trackSvg}</div>`
+      + `<div class="eci-metrics-col">`
+      + `<div class="eci-bar-wrap">`
+      + `<div class="eci-bar-meta"><span>${escapeHtml(seg.winnerCode)} ahead of ${escapeHtml(seg.loserCode)}</span><span>${barPct}% of max swing</span></div>`
+      + `<div class="eci-bar-track"><div class="eci-bar-fill" style="width:${barPct}%;"></div></div>`
+      + `</div>`
+      + (sparkSvg
+        ? `<div class="eci-spark-wrap"><div class="eci-spark-meta"><span>Speed Trace (km/h)</span><span>${spdSummary}</span></div>${sparkSvg}</div>`
+        : `<div class="eci-spark-meta"><span>${spdSummary}</span></div>`)
+      + `</div>`
+      + `</div>`
+      + `</article>`;
+  }).join('');
+
+  section.innerHTML = `<header class="eci-header">`
+    + `<div>`
+    + `<div class="eci-eyebrow"><span class="eci-eyebrow-dot"></span>TELEMETRY BREAKDOWN</div>`
+    + `<h2 class="eci-title">Key Corner &amp; Minisector Insights</h2>`
+    + `<p class="eci-subtitle">Top 5 of 25 track minisectors ranked by absolute time swing (|Δt|) between fastest clean laps</p>`
+    + `</div>`
+    + `<div class="eci-driver-legend">`
+    + `<span class="eci-legend-item"><span class="eci-legend-swatch" style="background:${insights.refColor};"></span>${escapeHtml(insights.refCode)}</span>`
+    + `<span class="eci-legend-item"><span class="eci-legend-swatch" style="background:${insights.cmpColor};"></span>${escapeHtml(insights.cmpCode)}</span>`
+    + `</div>`
+    + `</header>`
+    + `<div class="eci-grid">${cardsHtml}</div>`;
+
+  section.classList.remove('hidden');
+}
+
 store.subscribe((s, prev) => {
+  if (s.telemetry !== prev?.telemetry || s.selectedDrivers !== prev?.selectedDrivers || s.theme !== prev?.theme) {
+    renderEasyCornerInsights();
+  }
   if (s.telemetry !== prev?.telemetry) {
     simCtrl.syncFromStore();
     const activeTab = els.viewTabs.find((b) => b.classList.contains('active'));
@@ -608,6 +1173,7 @@ async function bootstrap() {
   trackMap.draw();
   easyTrackMap.draw();
   bindEvents();
+  renderEasyCornerInsights();
   await loadYearCatalog(store.state.year, { preserve: true });
   if (!store.state.telemetryLapIds.length && store.state.analysis?.laps?.length) {
     await telCtrl.compareFastestLaps({ scroll: false });
