@@ -956,5 +956,226 @@ def test_catalog_distinguishes_testing_and_picks_2025_bahrain_race():
     assert r_country.json()["resolution"]["matched_session_key"] == 10014
 
 
+def test_race_control_deleted_lap_none_no_500_and_strict_driver_lap_filter():
+    from src.analysis import get_race_control_lap_flags
+
+    rc = [
+        {
+            "lap_number": None,
+            "category": "Other",
+            "driver_number": 4,
+            "message": "CAR 4 (NOR) TIME 1:35.000 DELETED - TRACK LIMITS AT TURN 4 (LAP 3)",
+        },
+        {
+            "lap_number": None,
+            "category": "Other",
+            "driver_number": None,
+            "message": "CAR 14 (ALO) TIME 1:36.100 DELETED - TRACK LIMITS (LAP 3)",
+        },
+    ]
+
+    # Must not raise NameError (import re) when lap_number is None
+    flags_l3_nor = get_race_control_lap_flags(rc, 3, driver_numbers=[4, 81])
+    assert flags_l3_nor["deleted"] is True
+
+    # Must not match wrong lap or unselected driver
+    flags_l4_nor = get_race_control_lap_flags(rc, 4, driver_numbers=[4, 81])
+    assert flags_l4_nor["deleted"] is False
+
+    flags_l3_other = get_race_control_lap_flags(rc, 3, driver_numbers=[81])
+    assert flags_l3_other["deleted"] is False
+
+    class DeletedQualiStub(StubOpenF1Client):
+        def get_session_by_key(self, session_key: int):
+            return {"session_key": session_key, "session_type": "Qualifying", "session_name": "Qualifying"}
+
+        def get_race_control(self, session_key: int):
+            return rc
+
+    client = TestClient(create_app(DeletedQualiStub()))
+    res = client.get("/api/sessions/7768/lap-index?drivers=4,81")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["laps"][2]["flags"]["deleted"] is True
+    assert body["laps"][3]["flags"]["deleted"] is False
+
+
+def test_runaway_sc_closed_by_red_flag():
+    from src.analysis import get_race_control_lap_flags
+
+    rc = [
+        {"lap_number": 7, "category": "SafetyCar", "message": "SAFETY CAR DEPLOYED"},
+        {"lap_number": 8, "category": "Flag", "flag": "RED", "message": "RED FLAG"},
+        {"lap_number": 57, "category": "Flag", "flag": "CHEQUERED", "message": "CHEQUERED FLAG"},
+    ]
+
+    # SC active on L7-L8, closed at Red Flag (L8), must NOT span to L57
+    assert get_race_control_lap_flags(rc, 7, [4, 81])["safety_car"] is True
+    assert get_race_control_lap_flags(rc, 8, [4, 81])["safety_car"] is True
+    assert get_race_control_lap_flags(rc, 12, [4, 81])["safety_car"] is False
+    assert get_race_control_lap_flags(rc, 57, [4, 81])["safety_car"] is False
+
+    class RedFlagSCStub(StubOpenF1Client):
+        def get_session_by_key(self, session_key: int):
+            return {"session_key": session_key, "session_type": "Race", "session_name": "Race"}
+
+        def get_race_control(self, session_key: int):
+            return rc
+
+    client = TestClient(create_app(RedFlagSCStub()))
+    res = client.get("/api/sessions/7787/lap-index?drivers=4,81")
+    assert res.status_code == 200
+    sc_events = [ev for ev in res.json()["events"] if ev["type"] == "sc"]
+    assert sc_events
+    assert all(ev["end_lap"] <= 8 for ev in sc_events)
+
+
+def test_trailing_zero_or_none_duration_laps_do_not_inflate_total_laps():
+    class PostChequeredStub(StubOpenF1Client):
+        def get_session_by_key(self, session_key: int):
+            return {"session_key": session_key, "session_type": "Race", "session_name": "Race"}
+
+        def get_laps(self, session_key: int, driver_number: int):
+            laps = super().get_laps(session_key, driver_number)
+            # Ensure lap 11 has valid duration for both, then add a trailing post-chequered lap 12 with None/0.0
+            laps[-1]["lap_duration"] = 95.5
+            laps.append(
+                {
+                    "lap_number": 12,
+                    "date_start": "2023-03-05T15:20:00+00:00",
+                    "lap_duration": None if driver_number == 4 else 0.0,
+                    "duration_sector_1": None,
+                    "duration_sector_2": None,
+                    "duration_sector_3": None,
+                    "is_pit_out_lap": False,
+                }
+            )
+            return laps
+
+    client = TestClient(create_app(PostChequeredStub()))
+    res = client.get("/api/sessions/7953/lap-index?drivers=4,81")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["total_laps"] == 11
+    assert len(body["laps"]) == 11
+
+
+def test_roster_valid_defaults_and_explicit_more_than_two_drivers_400():
+    class Saudi2024Stub(StubOpenF1Client):
+        def get_session_by_key(self, session_key: int):
+            return {"session_key": session_key, "session_type": "Race", "session_name": "Race"}
+
+        def get_drivers(self, session_key: int):
+            return [
+                {
+                    "driver_number": 1,
+                    "name_acronym": "VER",
+                    "full_name": "Max VERSTAPPEN",
+                    "team_name": "Red Bull Racing",
+                    "team_colour": "3671C6",
+                },
+                {
+                    "driver_number": 16,
+                    "name_acronym": "LEC",
+                    "full_name": "Charles LECLERC",
+                    "team_name": "Ferrari",
+                    "team_colour": "E80020",
+                },
+            ]
+
+    client = TestClient(create_app(Saudi2024Stub()))
+    # Roster-valid pair succeeds
+    r_ok = client.get("/api/sessions/9480/lap-index?drivers=1,16")
+    assert r_ok.status_code == 200
+    # >2 drivers must still be rejected with 400
+    r_3drv = client.get("/api/sessions/9480/lap-index?drivers=1,16,55")
+    assert r_3drv.status_code == 400
+
+
+def test_replay_events_deduplicates_markers():
+    class DuplicateRCStub(StubOpenF1Client):
+        def get_session_by_key(self, session_key: int):
+            return {"session_key": session_key, "session_type": "Race", "session_name": "Race"}
+
+        def get_race_control(self, session_key: int):
+            return [
+                {"lap_number": 5, "category": "SafetyCar", "message": "VIRTUAL SAFETY CAR DEPLOYED"},
+                {"lap_number": 5, "category": "SafetyCar", "message": "VIRTUAL SAFETY CAR DEPLOYED"},
+                {"lap_number": 5, "category": "SafetyCar", "message": "VIRTUAL SAFETY CAR ENDING"},
+                {"lap_number": 5, "category": "SafetyCar", "message": "VIRTUAL SAFETY CAR ENDING"},
+                {"lap_number": 8, "category": "Flag", "flag": "RED", "message": "RED FLAG"},
+                {"lap_number": 8, "category": "Flag", "flag": "RED", "message": "RED FLAG"},
+            ]
+
+    client = TestClient(create_app(DuplicateRCStub()))
+    res = client.get("/api/sessions/7953/lap-index?drivers=4,81")
+    assert res.status_code == 200
+    events = res.json()["events"]
+    vsc_events = [ev for ev in events if ev["type"] == "vsc" and ev["lap"] == 5]
+    assert len(vsc_events) == 1
+    red_events = [ev for ev in events if ev["type"] in ("red_flag", "flag") and ev["lap"] == 8]
+    assert len(red_events) <= 1
+
+
+def test_catalog_2026_deduplicates_duplicate_meetings():
+    class Catalog2026Stub(StubOpenF1Client):
+        def get_sessions_for_year(self, year: int):
+            return [
+                {
+                    "session_key": 11301,
+                    "meeting_key": 1301,
+                    "meeting_name": "Bahrain Grand Prix",
+                    "country_name": "Bahrain",
+                    "location": "Sakhir",
+                    "circuit_short_name": "Sakhir",
+                    "session_name": "Race",
+                    "session_type": "Race",
+                    "date_start": "2026-03-08T15:00:00+00:00",
+                },
+                {
+                    "session_key": 11301,
+                    "meeting_key": 1301,
+                    "meeting_name": "Bahrain Grand Prix",
+                    "country_name": "Bahrain",
+                    "location": "Sakhir",
+                    "circuit_short_name": "Sakhir",
+                    "session_name": "Race",
+                    "session_type": "Race",
+                    "date_start": "2026-03-08T15:00:00+00:00",
+                },
+            ]
+
+    client = TestClient(create_app(Catalog2026Stub()))
+    res = client.get("/api/catalog?year=2026")
+    assert res.status_code == 200
+    events = res.json()["events"]
+    assert len(events) == 1
+    assert len(events[0]["sessions"]) == 1
+
+
+def test_lap_index_partial_degrade_on_auxiliary_failure():
+    import requests
+
+    class PartialDegradeStub(StubOpenF1Client):
+        def get_session_by_key(self, session_key: int):
+            return {"session_key": session_key, "session_type": "Race", "session_name": "Race"}
+
+        def get_race_control(self, session_key: int):
+            raise requests.HTTPError("429 Too Many Requests")
+
+        def get_stints(self, session_key: int, driver_number: int):
+            if driver_number == 81:
+                raise requests.HTTPError("502 Bad Gateway")
+            return super().get_stints(session_key, driver_number)
+
+    client = TestClient(create_app(PartialDegradeStub()))
+    res = client.get("/api/sessions/7953/lap-index?drivers=4,81")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["total_laps"] == 11
+    assert len(body["laps"]) == 11
+
+
+
 
 

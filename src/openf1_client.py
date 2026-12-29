@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import threading
 import time
 from typing import Any
 import urllib.parse
@@ -42,6 +43,8 @@ class OpenF1Client:
             pass
         self.min_delay_s = min_delay_s
         self._last_request_ts = 0.0
+        self._rate_lock = threading.Lock()
+        self._mem_cache: dict[str, list[dict[str, Any]]] = {}
         self.session = requests.Session()
 
     def _cache_path(
@@ -74,9 +77,16 @@ class OpenF1Client:
         cache_file = self._cache_path(endpoint, params, cleaned_filters or None)
 
         if use_cache:
+            with self._rate_lock:
+                cached = self._mem_cache.get(cache_file.name)
+            if cached is not None:
+                return cached
             try:
                 if cache_file.exists():
-                    return json.loads(cache_file.read_text(encoding="utf-8"))
+                    data = json.loads(cache_file.read_text(encoding="utf-8"))
+                    with self._rate_lock:
+                        self._mem_cache[cache_file.name] = data
+                    return data
             except (OSError, json.JSONDecodeError):
                 pass
 
@@ -96,24 +106,29 @@ class OpenF1Client:
         url = f"{base_url}?{'&'.join(query_parts)}" if query_parts else base_url
 
         # Bounded retry budget so a single upstream call never hangs > 20s on serverless
-        max_attempts = 2
+        max_attempts = 3
         for attempt in range(max_attempts):
-            elapsed = time.monotonic() - self._last_request_ts
-            if elapsed < self.min_delay_s:
-                time.sleep(self.min_delay_s - elapsed)
+            with self._rate_lock:
+                now = time.monotonic()
+                next_allowed = max(now, self._last_request_ts + self.min_delay_s)
+                self._last_request_ts = next_allowed
+            wait_s = next_allowed - now
+            if wait_s > 0:
+                time.sleep(wait_s)
 
-            self._last_request_ts = time.monotonic()
             try:
                 resp = self.session.get(url, timeout=8)
             except requests.Timeout:
                 if attempt + 1 < max_attempts:
-                    time.sleep(0.8)
+                    time.sleep(0.8 * (attempt + 1))
                     continue
                 raise
 
             if resp.status_code == 200:
                 data = resp.json()
                 if use_cache:
+                    with self._rate_lock:
+                        self._mem_cache[cache_file.name] = data
                     try:
                         cache_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
                     except OSError:
@@ -123,7 +138,19 @@ class OpenF1Client:
                 return []
             if resp.status_code in (429, 500, 502, 503, 504):
                 if attempt + 1 < max_attempts:
-                    time.sleep(0.8 * (attempt + 1))
+                    delay_s = 0.8 * (attempt + 1)
+                    if resp.status_code == 429:
+                        raw_retry = resp.headers.get("Retry-After") if getattr(resp, "headers", None) else None
+                        if raw_retry is not None:
+                            try:
+                                delay_s = max(delay_s, min(float(raw_retry), 4.0))
+                            except ValueError:
+                                pass
+                    with self._rate_lock:
+                        self._last_request_ts = max(
+                            self._last_request_ts, time.monotonic() + delay_s
+                        )
+                    time.sleep(delay_s)
                     continue
                 resp.raise_for_status()
 

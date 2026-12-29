@@ -20,6 +20,7 @@ import {
 const els = queryAppElements();
 let analysisAbort = null;
 let topDriversAbort = null;
+let sessionLoadSeq = 0;
 let fuelTimer = null;
 let pitTimer = null;
 let wasLoadingStatus = false;
@@ -834,8 +835,9 @@ async function refreshAnalysis({ keepLoading = false } = {}) {
   showError('');
   try {
     const analysis = await fetchSessionAnalysis(sessionKey, { drivers: selectedDrivers, fuelEffect, iqrK, pitLoss }, analysisAbort.signal);
-    store.update({ analysis }, { syncUrl: true });
+    store.update({ analysis }, { syncUrl: true, notify: false });
     updateBanner();
+    store.update({}, { syncUrl: false, notify: true });
     renderStrategy();
     setSkeletonLoading(skeletonTargets, false);
     if (!keepLoading) setStatus('Ready', false);
@@ -872,11 +874,13 @@ async function syncAnalysisAndTelemetry({ autoCompare = true } = {}) {
 }
 
 async function loadSession(sessionKey, { autoTel = false } = {}) {
+  const mySeq = ++sessionLoadSeq;
   setStatus('Loading drivers…', true);
   showError('');
   drawDrivers({ loading: true });
   try {
     const resp = await fetchSessionDrivers(sessionKey);
+    if (mySeq !== sessionLoadSeq) return;
     const roster = (resp.drivers || []).map((d) => ({
       ...d, driver_number: Number(d.driver_number),
       driver_code: d.driver_code || d.name_acronym || String(d.driver_number),
@@ -976,7 +980,7 @@ async function loadYearCatalog(year, { preserve = true, isSeasonSwitch = false }
       year: Number(year), catalog,
       meetingKey: picked?.meetingKey ?? null, sessionKey: picked?.sessionKey ?? null,
       explicitSessionFromUrl: false,
-      ...(changed ? { telemetryLapIds: [], telemetry: null } : {}),
+      ...(changed ? { driversRoster: [], analysis: null, telemetryLapIds: [], telemetry: null } : {}),
     });
     renderCatalogSelects();
     if (picked?.sessionKey) await loadSession(picked.sessionKey, { autoTel: !changed });
@@ -1011,16 +1015,26 @@ function bindEvents() {
     const race = sList.find(isRace) || sList[sList.length - 1];
     if (!race) return;
     showNotice('');
-    store.update({ meetingKey, sessionKey: race.session_key, driversRoster: [], telemetryLapIds: [], telemetry: null });
+    showError('');
+    analysisAbort?.abort();
+    topDriversAbort?.abort();
+    store.update({ meetingKey, sessionKey: race.session_key, driversRoster: [], analysis: null, telemetryLapIds: [], telemetry: null });
     renderCatalogSelects();
+    renderStrategy();
+    telCtrl?.clearComparison({ syncUrl: false });
     await loadSession(race.session_key);
   });
   els.sessionSelect?.addEventListener('change', async (e) => {
     const k = Number.parseInt(e.target.value, 10);
     if (!Number.isFinite(k)) return;
     showNotice('');
-    store.update({ sessionKey: k, driversRoster: [], telemetryLapIds: [], telemetry: null });
+    showError('');
+    analysisAbort?.abort();
+    topDriversAbort?.abort();
+    store.update({ sessionKey: k, driversRoster: [], analysis: null, telemetryLapIds: [], telemetry: null });
     updateBanner();
+    renderStrategy();
+    telCtrl?.clearComparison({ syncUrl: false });
     await loadSession(k);
   });
 

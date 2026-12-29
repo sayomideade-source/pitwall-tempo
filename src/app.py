@@ -286,6 +286,40 @@ def _parse_driver_numbers(drivers_param: str) -> list[int]:
     return result
 
 
+def _resolve_session_driver_numbers(
+    api_client: OpenF1Client,
+    session_key: int,
+    drivers_param: str | None,
+    roster: list[dict[str, Any]],
+) -> list[int]:
+    """Parse explicit driver numbers or fall back to roster-valid defaults when omitted."""
+    roster_by_num = {int(d["driver_number"]): d for d in roster}
+    if drivers_param is not None:
+        driver_numbers = _parse_driver_numbers(drivers_param)
+        unknown_drivers = [d for d in driver_numbers if d not in roster_by_num]
+        if unknown_drivers:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unknown driver number(s) for session {session_key}: {', '.join(map(str, unknown_drivers))}",
+            )
+        return driver_numbers
+
+    if not roster:
+        raise HTTPException(
+            status_code=400,
+            detail=f"No drivers available for session {session_key}.",
+        )
+
+    try:
+        top_drivers = _compute_top_drivers(api_client, session_key, limit=2)
+    except requests.RequestException:
+        top_drivers = []
+    default_nums = [int(d["driver_number"]) for d in top_drivers if int(d["driver_number"]) in roster_by_num]
+    if not default_nums:
+        default_nums = [int(d["driver_number"]) for d in roster[:2]]
+    return default_nums[:2]
+
+
 def _parse_lap_pairs(laps_param: str) -> list[tuple[int, int]]:
     """Parse comma-separated `driver:lap` pairs, raising HTTP 400 if any token is malformed."""
     if not laps_param or not laps_param.strip():
@@ -567,6 +601,7 @@ def _build_replay_events(
 
     for ev in rc_with_lap:
         cat = str(ev.get("category") or "").upper()
+        flag_val = str(ev.get("flag") or "").upper()
         msg = str(ev.get("message") or "").upper()
         lap = int(ev["lap_number"])
 
@@ -597,6 +632,16 @@ def _build_replay_events(
             elif not active_sc:
                 _emit_neutralized("sc", lap, lap)
             continue
+
+        if (cat == "FLAG" and flag_val in ("RED", "GREEN", "CLEAR")) or bool(re.search(r"\bRED\s+FLAG\b", msg)):
+            if active_sc and sc_start is not None:
+                _emit_neutralized("sc", sc_start, lap)
+                active_sc = False
+                sc_start = None
+            if active_vsc and vsc_start is not None:
+                _emit_neutralized("vsc", vsc_start, lap)
+                active_vsc = False
+                vsc_start = None
 
     if active_sc and sc_start is not None:
         _emit_neutralized("sc", sc_start, max(sc_start, max_rc_lap))
@@ -657,7 +702,34 @@ def _build_replay_events(
 
     type_order = {"sc": 0, "vsc": 1, "pit": 2, "flag": 3}
     events.sort(key=lambda e: (int(e["lap"]), type_order.get(e["type"], 9), e.get("driver_number") or 0))
-    return events
+
+    deduped: list[dict[str, Any]] = []
+    seen_point_keys: set[tuple[Any, ...]] = set()
+    for ev in events:
+        ev_type = ev["type"]
+        if ev_type in ("sc", "vsc"):
+            merged = False
+            for prev in reversed(deduped):
+                if prev["type"] == ev_type and int(ev["lap"]) <= int(prev["end_lap"]):
+                    prev["end_lap"] = max(int(prev["end_lap"]), int(ev["end_lap"]))
+                    label = "Safety Car" if ev_type == "sc" else "Virtual Safety Car"
+                    span_txt = (
+                        f"L{prev['lap']}\u2013L{prev['end_lap']}"
+                        if prev["end_lap"] > prev["lap"]
+                        else f"L{prev['lap']}"
+                    )
+                    prev["detail"] = f"{label} ({span_txt})"
+                    merged = True
+                    break
+            if not merged:
+                deduped.append(ev)
+        else:
+            key = (int(ev["lap"]), ev_type, ev.get("driver_number"), str(ev.get("detail") or "").strip().upper())
+            if key not in seen_point_keys:
+                seen_point_keys.add(key)
+                deduped.append(ev)
+
+    return deduped
 
 
 def _slugify(value: str) -> str:
@@ -842,6 +914,17 @@ def create_app(
 
     @application.exception_handler(requests.RequestException)
     async def upstream_http_error_handler(request: Request, exc: requests.RequestException) -> JSONResponse:
+        resp = getattr(exc, "response", None)
+        if resp is not None and getattr(resp, "status_code", None) == 429:
+            headers: dict[str, str] = {}
+            retry_after = resp.headers.get("Retry-After") if getattr(resp, "headers", None) else None
+            if retry_after:
+                headers["Retry-After"] = str(retry_after)
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Upstream data source rate-limited — please retry"},
+                headers=headers,
+            )
         return JSONResponse(status_code=502, content={"detail": "Upstream data source unavailable"})
 
     api_cache_headers = {
@@ -858,6 +941,7 @@ def create_app(
     ) -> JSONResponse:
         sessions = api_client.get_sessions_for_year(year) or []
         meetings: dict[int, dict[str, Any]] = {}
+        seen_session_keys: dict[int, set[int]] = {}
 
         for sess in sessions:
             if sess.get("is_cancelled"):
@@ -865,10 +949,15 @@ def create_app(
             if sess.get("meeting_key") is None or sess.get("session_key") is None:
                 continue
             m_key = int(sess["meeting_key"])
+            s_key = int(sess["session_key"])
+            country_name = str(sess.get("country_name") or "")
+            location = str(sess.get("location") or "")
+            circuit_short = str(sess.get("circuit_short_name") or "")
+            # Filter out broken OpenF1 placeholder entries (e.g. 2026 Bahrain -> Kuala Lumpur)
+            if country_name.strip().lower() == "bahrain" and "kuala lumpur" in f"{location} {circuit_short}".lower():
+                continue
+
             if m_key not in meetings:
-                country_name = str(sess.get("country_name") or "")
-                location = str(sess.get("location") or "")
-                circuit_short = str(sess.get("circuit_short_name") or "")
                 raw_meeting_name = str(sess.get("meeting_name") or "").strip()
                 meeting_name = raw_meeting_name or country_name
                 event_slug = _slugify(circuit_short or country_name or location)
@@ -883,12 +972,16 @@ def create_app(
                     "event_slug": event_slug,
                     "sessions": [],
                 }
+                seen_session_keys[m_key] = set()
+            if s_key in seen_session_keys[m_key]:
+                continue
+            seen_session_keys[m_key].add(s_key)
             sess_name = str(sess.get("session_name") or "")
             sess_type = str(sess.get("session_type") or sess_name)
             sess_category, sess_is_testing = _classify_session(sess_type, sess_name)
             meetings[m_key]["sessions"].append(
                 {
-                    "session_key": int(sess["session_key"]),
+                    "session_key": s_key,
                     "session_name": sess_name,
                     "session_type": sess_type,
                     "session_category": sess_category,
@@ -1029,20 +1122,14 @@ def create_app(
     @application.get("/api/sessions/{session_key}/analysis")
     def get_session_analysis(
         session_key: int = PathParam(..., ge=1),
-        drivers: str = Query(..., description="Comma-separated driver numbers, e.g. 14,55"),
+        drivers: str | None = Query(None, description="Comma-separated driver numbers, e.g. 14,55"),
         fuel_effect: float = Query(0.06, ge=0.0, le=0.5),
         iqr_k: float = Query(1.5, gt=0.0, le=10.0),
         pit_loss: float = Query(23.0, ge=0.0, le=120.0),
     ) -> JSONResponse:
-        driver_numbers = _parse_driver_numbers(drivers)
         roster = _build_session_drivers(api_client, session_key)
         roster_by_num = {int(d["driver_number"]): d for d in roster}
-        unknown_drivers = [d for d in driver_numbers if d not in roster_by_num]
-        if unknown_drivers:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unknown driver number(s) for session {session_key}: {', '.join(map(str, unknown_drivers))}",
-            )
+        driver_numbers = _resolve_session_driver_numbers(api_client, session_key, drivers, roster)
 
         session_meta = _get_session_meta(api_client, session_key)
         session_type = str(session_meta.get("session_type") or session_meta.get("session_name") or "Race")
@@ -1121,7 +1208,12 @@ def create_app(
 
         df_all = clean_laps(df_all, neutralized_laps=neutralized_set, iqr_k=iqr_k, is_race=is_race)
         valid_lap_nums = df_all["lap_number"].dropna()
-        total_laps = int(valid_lap_nums.max()) if not valid_lap_nums.empty else 0
+        timed_mask = df_all["lap_duration"].notna() & (pd.to_numeric(df_all["lap_duration"], errors="coerce") > 0)
+        timed_lap_nums = df_all.loc[timed_mask, "lap_number"].dropna()
+        if not timed_lap_nums.empty:
+            total_laps = int(timed_lap_nums.max())
+        else:
+            total_laps = int(valid_lap_nums.max()) if not valid_lap_nums.empty else 0
         df_all = apply_fuel_correction(
             df_all,
             total_laps=total_laps,
@@ -1328,29 +1420,36 @@ def create_app(
     @application.get("/api/sessions/{session_key}/lap-index")
     def get_session_lap_index(
         session_key: int = PathParam(..., ge=1),
-        drivers: str = Query(..., description="Comma-separated driver numbers (max 2), e.g. 14,55"),
+        drivers: str | None = Query(None, description="Comma-separated driver numbers (max 2), e.g. 14,55"),
     ) -> JSONResponse:
-        driver_numbers = _parse_driver_numbers(drivers)
         roster = _build_session_drivers(api_client, session_key)
         roster_by_num = {int(d["driver_number"]): d for d in roster}
-        unknown_drivers = [d for d in driver_numbers if d not in roster_by_num]
-        if unknown_drivers:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unknown driver number(s) for session {session_key}: {', '.join(map(str, unknown_drivers))}",
-            )
+        driver_numbers = _resolve_session_driver_numbers(api_client, session_key, drivers, roster)
 
         session_meta = _get_session_meta(api_client, session_key)
         session_type = str(session_meta.get("session_type") or session_meta.get("session_name") or "Race")
-        race_control = api_client.get_race_control(session_key) or []
+        try:
+            race_control = api_client.get_race_control(session_key) or []
+        except requests.RequestException:
+            race_control = []
 
         total_laps = 0
         laps_by_drv: dict[int, dict[int, dict[str, Any]]] = {}
         stints_by_drv: dict[int, list[dict[str, Any]]] = {}
+        successful_laps_fetches = 0
+        last_laps_exc: requests.RequestException | None = None
 
         for drv_num in driver_numbers:
-            drv_laps = api_client.get_laps(session_key, drv_num) or []
-            stints_by_drv[drv_num] = api_client.get_stints(session_key, drv_num) or []
+            try:
+                drv_laps = api_client.get_laps(session_key, drv_num) or []
+                successful_laps_fetches += 1
+            except requests.RequestException as exc:
+                last_laps_exc = exc
+                drv_laps = []
+            try:
+                stints_by_drv[drv_num] = api_client.get_stints(session_key, drv_num) or []
+            except requests.RequestException:
+                stints_by_drv[drv_num] = []
             drv_map: dict[int, dict[str, Any]] = {}
             for row in drv_laps:
                 raw_lap_num = row.get("lap_number")
@@ -1361,6 +1460,9 @@ def create_app(
                     drv_map[lap_num] = row
                     total_laps = max(total_laps, lap_num)
             laps_by_drv[drv_num] = drv_map
+
+        if driver_numbers and successful_laps_fetches == 0 and last_laps_exc is not None:
+            raise last_laps_exc
 
         laps_out: list[dict[str, Any]] = []
         for lap_num in range(1, total_laps + 1):
@@ -1427,6 +1529,10 @@ def create_app(
                 }
             )
 
+        while laps_out and laps_out[-1]["duration_s"] <= 0.0:
+            laps_out.pop()
+        total_laps = int(laps_out[-1]["lap"]) if laps_out else 0
+
         events = _build_replay_events(
             driver_numbers=driver_numbers,
             roster_by_num=roster_by_num,
@@ -1446,18 +1552,12 @@ def create_app(
     @application.get("/api/sessions/{session_key}/lap-replay")
     def get_session_lap_replay(
         session_key: int = PathParam(..., ge=1),
-        drivers: str = Query(..., description="Comma-separated driver numbers (max 2), e.g. 14,55"),
+        drivers: str | None = Query(None, description="Comma-separated driver numbers (max 2), e.g. 14,55"),
         lap: int = Query(..., ge=1, le=120, description="Lap number to replay"),
     ) -> JSONResponse:
-        driver_numbers = _parse_driver_numbers(drivers)
         roster = _build_session_drivers(api_client, session_key)
         roster_by_num = {int(d["driver_number"]): d for d in roster}
-        unknown_drivers = [d for d in driver_numbers if d not in roster_by_num]
-        if unknown_drivers:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unknown driver number(s) for session {session_key}: {', '.join(map(str, unknown_drivers))}",
-            )
+        driver_numbers = _resolve_session_driver_numbers(api_client, session_key, drivers, roster)
 
         session_meta = _get_session_meta(api_client, session_key)
         session_type = str(session_meta.get("session_type") or session_meta.get("session_name") or "Race")
@@ -1475,9 +1575,19 @@ def create_app(
             drv_laps = api_client.get_laps(session_key, drv_num) or []
             drv_stints = api_client.get_stints(session_key, drv_num) or []
 
-            for row in drv_laps:
-                if row.get("lap_number") is not None:
-                    total_laps = max(total_laps, int(row["lap_number"]))
+            timed_laps = [
+                int(row["lap_number"])
+                for row in drv_laps
+                if row.get("lap_number") is not None
+                and row.get("lap_duration") is not None
+                and float(row["lap_duration"]) > 0
+            ]
+            if timed_laps:
+                total_laps = max(total_laps, max(timed_laps))
+            else:
+                all_laps = [int(row["lap_number"]) for row in drv_laps if row.get("lap_number") is not None]
+                if all_laps:
+                    total_laps = max(total_laps, max(all_laps))
 
             lap_entry = next(
                 (

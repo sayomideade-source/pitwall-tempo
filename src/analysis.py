@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 import math
+import re
 from typing import Any, Iterable
 
 import numpy as np
@@ -44,8 +45,9 @@ def get_neutralized_laps(race_control: list[dict]) -> set[int]:
 
         if cat == "SAFETYCAR" or "SAFETY CAR" in msg or "VIRTUAL SAFETY CAR" in msg:
             if "DEPLOYED" in msg:
-                active_sc = True
-                sc_start_lap = lap
+                if not active_sc:
+                    active_sc = True
+                    sc_start_lap = lap
                 neutralized.add(lap)
             elif "ENDING" in msg or "IN THIS LAP" in msg:
                 if active_sc and sc_start_lap is not None:
@@ -56,8 +58,13 @@ def get_neutralized_laps(race_control: list[dict]) -> set[int]:
                 sc_start_lap = None
             else:
                 neutralized.add(lap)
-        elif cat == "FLAG" and (ev.get("flag") or "").upper() == "RED":
-            neutralized.add(lap)
+        elif (cat == "FLAG" and (ev.get("flag") or "").upper() in ("RED", "GREEN", "CLEAR")) or bool(re.search(r"\bRED\s+FLAG\b", msg)):
+            if active_sc and sc_start_lap is not None:
+                neutralized.update(range(sc_start_lap, lap + 1))
+                active_sc = False
+                sc_start_lap = None
+            if (ev.get("flag") or "").upper() == "RED" or bool(re.search(r"\bRED\s+FLAG\b", msg)):
+                neutralized.add(lap)
 
     if events and active_sc and sc_start_lap is not None:
         max_event_lap = int(events[-1]["lap_number"])
@@ -89,10 +96,12 @@ def get_race_control_lap_flags(
         msg = str(ev.get("message") or "").upper()
         lap = int(ev["lap_number"])
 
+        flag_val = str(ev.get("flag") or "").upper()
         if "VIRTUAL SAFETY CAR" in msg or "VSC" in msg:
             if "DEPLOYED" in msg:
-                active_vsc = True
-                vsc_start = lap
+                if not active_vsc:
+                    active_vsc = True
+                    vsc_start = lap
                 vsc_laps.add(lap)
             elif "ENDING" in msg or "IN THIS LAP" in msg:
                 if active_vsc and vsc_start is not None:
@@ -105,8 +114,9 @@ def get_race_control_lap_flags(
                 vsc_laps.add(lap)
         elif cat == "SAFETYCAR" or "SAFETY CAR" in msg:
             if "DEPLOYED" in msg:
-                active_sc = True
-                sc_start = lap
+                if not active_sc:
+                    active_sc = True
+                    sc_start = lap
                 sc_laps.add(lap)
             elif "ENDING" in msg or "IN THIS LAP" in msg:
                 if active_sc and sc_start is not None:
@@ -117,6 +127,15 @@ def get_race_control_lap_flags(
                 sc_start = None
             else:
                 sc_laps.add(lap)
+        elif (cat == "FLAG" and flag_val in ("RED", "GREEN", "CLEAR")) or bool(re.search(r"\bRED\s+FLAG\b", msg)):
+            if active_sc and sc_start is not None:
+                sc_laps.update(range(sc_start, lap + 1))
+                active_sc = False
+                sc_start = None
+            if active_vsc and vsc_start is not None:
+                vsc_laps.update(range(vsc_start, lap + 1))
+                active_vsc = False
+                vsc_start = None
 
     if events and active_sc and sc_start is not None:
         sc_laps.update(range(sc_start, int(events[-1]["lap_number"]) + 1))
@@ -140,7 +159,7 @@ def get_race_control_lap_flags(
             if ev_drv is not None and int(ev_drv) in drv_set:
                 deleted = True
                 break
-            if ev_drv is None and any(f"CAR {d} " in msg for d in drv_set):
+            if ev_drv is None and any(re.search(rf"\bCAR\s+{d}\b", msg) for d in drv_set):
                 deleted = True
                 break
         else:
