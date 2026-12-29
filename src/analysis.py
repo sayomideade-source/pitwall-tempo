@@ -27,24 +27,35 @@ DEGRADATION_COLUMNS = [
 ]
 
 
-def parse_deleted_lap_event(ev: dict[str, Any]) -> tuple[int | None, int | None]:
+def _parse_lap_time_seconds(msg_up: str) -> float | None:
+    """Extract lap time in seconds from a race-control DELETED message (e.g. `TIME 1:31.818`)."""
+    m_min = re.search(r"\bTIME\s+(\d+):(\d+(?:\.\d+)?)\b", msg_up)
+    if m_min:
+        return int(m_min.group(1)) * 60.0 + float(m_min.group(2))
+    m_sec = re.search(r"\bTIME\s+(\d+(?:\.\d+)?)\b", msg_up)
+    if m_sec:
+        val = float(m_sec.group(1))
+        if val > 0:
+            return val
+    return None
+
+
+def parse_deleted_lap_event(
+    ev: dict[str, Any],
+    laps_by_driver: dict[int, list[dict[str, Any]]] | None = None,
+) -> tuple[int | None, int | None]:
     """Return `(driver_number, affected_lap)` from a race-control DELETED event.
 
-    OpenF1 often sets `lap_number` to the announcement lap (e.g. L55) while the
-    message names the actual deleted lap (`... LAP 50 ...`) and `driver_number`
-    is None while the message names `CAR 4 (NOR)`.
+    OpenF1 often sets `lap_number` to None or the announcement lap (e.g. L55 / L6)
+    while the message names `CAR 4 (NOR)`, `LAP 50`, and/or `TIME 1:31.818`.
+    When `laps_by_driver` is provided and `TIME` is present, matches the deleted
+    duration against the driver's actual laps so announcement-lap offsets (e.g.
+    Bahrain Qualifying 7768 GAS L5 `91.818s` announced as `LAP 6`) exclude the
+    correct lap.
     """
     msg = str(ev.get("message") or "").upper()
     if "DELETED" not in msg:
         return None, None
-
-    lap_match = re.search(r"\bLAP\s+(\d+)\b", msg)
-    if lap_match:
-        affected_lap: int | None = int(lap_match.group(1))
-    elif ev.get("lap_number") is not None:
-        affected_lap = int(ev["lap_number"])
-    else:
-        affected_lap = None
 
     raw_drv = ev.get("driver_number")
     if raw_drv is not None:
@@ -53,16 +64,53 @@ def parse_deleted_lap_event(ev: dict[str, Any]) -> tuple[int | None, int | None]
         car_match = re.search(r"\bCAR\s+(\d+)\b", msg)
         drv_num = int(car_match.group(1)) if car_match else None
 
+    lap_match = re.search(r"\bLAP\s+(\d+)\b", msg)
+    if lap_match:
+        announced_lap: int | None = int(lap_match.group(1))
+    elif ev.get("lap_number") is not None:
+        announced_lap = int(ev["lap_number"])
+    else:
+        announced_lap = None
+
+    affected_lap = announced_lap
+    if drv_num is not None and laps_by_driver and drv_num in laps_by_driver:
+        target_s = _parse_lap_time_seconds(msg)
+        if target_s is not None:
+            best_lap: int | None = None
+            best_key: tuple[float, int, int] | None = None
+            for row in laps_by_driver[drv_num]:
+                r_lap = row.get("lap_number")
+                r_dur = row.get("lap_duration")
+                if r_lap is None or r_dur is None:
+                    continue
+                try:
+                    lap_i = int(r_lap)
+                    dur_f = float(r_dur)
+                except (TypeError, ValueError):
+                    continue
+                diff = abs(dur_f - target_s)
+                if diff <= 0.005:
+                    # Prefer closest duration; on tie prefer lap <= announced_lap and closest to it.
+                    after_announced = 1 if (announced_lap is not None and lap_i > announced_lap) else 0
+                    dist_ann = abs(announced_lap - lap_i) if announced_lap is not None else 0
+                    key = (round(diff, 6), after_announced, dist_ann)
+                    if best_key is None or key < best_key:
+                        best_key = key
+                        best_lap = lap_i
+            if best_lap is not None:
+                affected_lap = best_lap
+
     return drv_num, affected_lap
 
 
 def get_deleted_laps_by_driver(
     race_control: list[dict[str, Any]],
+    laps_by_driver: dict[int, list[dict[str, Any]]] | None = None,
 ) -> dict[int | None, set[int]]:
     """Map `driver_number -> {deleted_lap_numbers}` from race-control messages."""
     by_drv: dict[int | None, set[int]] = {}
     for ev in race_control or []:
-        drv_num, lap_num = parse_deleted_lap_event(ev)
+        drv_num, lap_num = parse_deleted_lap_event(ev, laps_by_driver=laps_by_driver)
         if lap_num is not None and lap_num >= 1:
             by_drv.setdefault(drv_num, set()).add(lap_num)
     return by_drv
@@ -100,20 +148,6 @@ def extract_neutralized_spans(
         msg = str(ev.get("message") or "").upper()
         lap = int(ev["lap_number"])
 
-        if "VIRTUAL SAFETY CAR" in msg or "VSC" in msg:
-            if "DEPLOYED" in msg:
-                if not active_vsc:
-                    active_vsc = True
-                    vsc_start = lap
-            elif "ENDING" in msg or "IN THIS LAP" in msg:
-                start_l = vsc_start if (active_vsc and vsc_start is not None) else lap
-                spans.append({"type": "vsc", "start_lap": start_l, "end_lap": max(start_l, lap)})
-                active_vsc = False
-                vsc_start = None
-            elif not active_vsc:
-                spans.append({"type": "vsc", "start_lap": lap, "end_lap": lap})
-            continue
-
         if "ROLLING START" in msg:
             if active_sc and sc_start is not None:
                 spans.append({"type": "sc", "start_lap": sc_start, "end_lap": max(sc_start, lap)})
@@ -125,6 +159,37 @@ def extract_neutralized_spans(
             "RACE WILL START BEHIND THE SAFETY CAR" in msg
             or "FORMATION LAP WILL BE STARTED BEHIND THE SAFETY CAR" in msg
         )
+        # Never let steward/incident/infringement/line-reference notices create SC/VSC spans.
+        is_steward_or_notice = any(
+            tok in msg
+            for tok in (
+                "INFRINGEMENT",
+                "INVESTIGATION",
+                "INVESTIGATED",
+                "NOTED",
+                "NO FURTHER ACTION",
+                "TIME PENALTY",
+                "FIA STEWARDS",
+                "SAFETY CAR LINE",
+                "MAY NOW OVERTAKE",
+                "PIT EXIT INCIDENT",
+            )
+        )
+        if is_steward_or_notice and not is_sc_start_msg:
+            continue
+
+        if "VIRTUAL SAFETY CAR" in msg or "VSC" in msg:
+            if "DEPLOYED" in msg:
+                if not active_vsc:
+                    active_vsc = True
+                    vsc_start = lap
+            elif "ENDING" in msg or "IN THIS LAP" in msg:
+                start_l = vsc_start if (active_vsc and vsc_start is not None) else lap
+                spans.append({"type": "vsc", "start_lap": start_l, "end_lap": max(start_l, lap)})
+                active_vsc = False
+                vsc_start = None
+            continue
+
         if cat == "SAFETYCAR" or "SAFETY CAR" in msg:
             if "DEPLOYED" in msg or is_sc_start_msg:
                 if not active_sc:
@@ -135,8 +200,6 @@ def extract_neutralized_spans(
                 spans.append({"type": "sc", "start_lap": start_l, "end_lap": max(start_l, lap)})
                 active_sc = False
                 sc_start = None
-            elif not active_sc:
-                spans.append({"type": "sc", "start_lap": lap, "end_lap": lap})
             continue
 
         # Local sector flags (e.g. CLEAR IN TRACK SECTOR 11) must NEVER terminate global SC/VSC.
@@ -181,6 +244,7 @@ def get_race_control_lap_flags(
     race_control: list[dict[str, Any]],
     lap_number: int,
     driver_numbers: Iterable[int] | None = None,
+    laps_by_driver: dict[int, list[dict[str, Any]]] | None = None,
 ) -> dict[str, bool]:
     """Return Safety Car, VSC, and deleted-lap flags for a specific lap number."""
     sc_laps: set[int] = set()
@@ -191,7 +255,7 @@ def get_race_control_lap_flags(
         elif sp["type"] == "vsc":
             vsc_laps.update(range(int(sp["start_lap"]), int(sp["end_lap"]) + 1))
 
-    deleted_by_drv = get_deleted_laps_by_driver(race_control)
+    deleted_by_drv = get_deleted_laps_by_driver(race_control, laps_by_driver=laps_by_driver)
     drv_set = {int(d) for d in driver_numbers} if driver_numbers is not None else None
     deleted = False
     if drv_set is not None:
@@ -913,7 +977,8 @@ def compute_corner_minisector_insights(
     n_seg = max(1, min(int(num_minisectors), n_pts - 1))
     edges = np.linspace(0, n_pts - 1, n_seg + 1, dtype=int)
 
-    b1, b2 = 33.34, 66.67
+    b1, b2 = None, None
+    sector_boundaries_estimated = False
     if (
         sector_boundaries_pct is None
         and isinstance(ref_lap.get("sector_boundaries_pct"), (list, tuple))
@@ -930,6 +995,8 @@ def compute_corner_minisector_insights(
     ):
         b1 = float(sector_boundaries_pct[0])
         b2 = float(sector_boundaries_pct[1])
+    else:
+        sector_boundaries_estimated = True
 
     ref_code = str(ref_lap.get("driver_code") or ref_lap.get("driver_number") or "REF")
     cmp_code = str(cmp_lap.get("driver_code") or cmp_lap.get("driver_number") or "CMP")
@@ -958,9 +1025,13 @@ def compute_corner_minisector_insights(
         pct_start = float(dist_pct[start_i]) if start_i < len(dist_pct) else (seg_idx * 100.0 / n_seg)
         pct_end = float(dist_pct[end_i]) if end_i < len(dist_pct) else ((seg_idx + 1) * 100.0 / n_seg)
         pct_mid = 0.5 * (pct_start + pct_end)
-        sector = 1 if pct_mid < b1 else (2 if pct_mid < b2 else 3)
         minisector = seg_idx + 1
-        label = f"Sector {sector} · Minisector {minisector} ({int(round(pct_start))}%–{int(round(pct_end))}%)"
+        if b1 is not None and b2 is not None:
+            sector: int | None = 1 if pct_mid < b1 else (2 if pct_mid < b2 else 3)
+            label = f"Sector {sector} · Minisector {minisector} ({int(round(pct_start))}%–{int(round(pct_end))}%)"
+        else:
+            sector = None
+            label = f"Minisector {minisector} ({int(round(pct_start))}%–{int(round(pct_end))}%) · Sector N/A"
 
         r_spd = [float(ref_speed[i]) for i in range(start_i, end_i + 1) if i < len(ref_speed) and ref_speed[i] is not None]
         c_spd = [float(cmp_speed[i]) for i in range(start_i, end_i + 1) if i < len(cmp_speed) and cmp_speed[i] is not None]
@@ -1025,6 +1096,7 @@ def compute_corner_minisector_insights(
         "cmp_team_colour": cmp_color,
         "total_lap_delta_s": round(total_delta, 4),
         "max_abs_delta_s": round(max_abs, 4),
+        "sector_boundaries_estimated": sector_boundaries_estimated,
         "track_outline": track_outline,
         "segments": segments[: max(1, int(top_n))],
     }

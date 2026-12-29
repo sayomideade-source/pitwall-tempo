@@ -468,8 +468,8 @@ export class SimViewController {
       drs: document.getElementById(`sim-car${idx}-drs`),
     }));
 
-    this.replayMode = 'lap'; // 'lap' | 'fastest'
-    this.syncMode = 'race'; // 'race' | 'ghost'
+    this.replayMode = store.state.simMode === 'fastest' ? 'fastest' : 'lap'; // 'lap' | 'fastest'
+    this.syncMode = store.state.simSync === 'ghost' ? 'ghost' : 'race'; // 'race' | 'ghost'
     let savedCont = null;
     try {
       savedCont = window.localStorage?.getItem('pitwall_sim_continuous');
@@ -477,7 +477,9 @@ export class SimViewController {
       // ignore storage failure
     }
     this.continuous = savedCont === null ? true : savedCont === '1';
-    this.selectedLap = 1;
+    this.selectedLap = Number.isFinite(Number(store.state.simLap)) && Number(store.state.simLap) >= 1
+      ? Math.round(Number(store.state.simLap))
+      : 1;
     this.totalLaps = 1;
     this.sessionTotalLaps = null;
     this.totalLapsSource = null;
@@ -543,34 +545,34 @@ export class SimViewController {
       const style = document.createElement('style');
       style.id = 'sim-rework-styles';
       style.textContent = `
-        #sim-workspace .sim-panel { background: #181818; border-color: #303030; }
+        #sim-workspace .sim-panel { background: var(--bg-surface, #181818); border-color: var(--border-subtle, #303030); }
         #sim-workspace .panel-header { flex-wrap: wrap; gap: 10px; }
         #sim-workspace .sim-controls { display: flex; align-items: flex-end; gap: 10px 14px; flex-wrap: wrap; }
-        #sim-workspace .sim-ctrl-group { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-right: 12px; border-right: 1px solid #303030; }
+        #sim-workspace .sim-ctrl-group { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-right: 12px; border-right: 1px solid var(--border-subtle, #303030); }
         #sim-workspace .sim-ctrl-group:last-of-type { border-right: none; padding-right: 0; }
-        #sim-workspace .sim-ctrl-label { font-family: var(--font-mono); font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.06em; color: #9ca3af; margin-right: 2px; }
-        #sim-workspace .sim-theatre-trigger { border-color: #da291c; color: #f8fafc; margin-left: auto; }
+        #sim-workspace .sim-ctrl-label { font-family: var(--font-mono); font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-secondary, #b0b0b0); margin-right: 2px; }
+        #sim-workspace .sim-theatre-trigger { border-color: #da291c; color: var(--text-primary, #f8fafc); margin-left: auto; }
         @media (max-width: 720px) {
           #sim-workspace .sim-ctrl-group { border-right: none; padding-right: 0; }
           #sim-workspace .sim-theatre-trigger { margin-left: 0; }
         }
-        #sim-workspace .sim-seg-group { display: inline-flex; gap: 2px; background: #181818; border: 1px solid #303030; border-radius: 3px; padding: 2px; }
-        #sim-workspace .sim-seg-btn { background: transparent; border: 1px solid transparent; color: #b0b0b0; border-radius: 2px; padding: 4px 8px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; cursor: pointer; }
+        #sim-workspace .sim-seg-group { display: inline-flex; gap: 2px; background: var(--bg-canvas, #181818); border: 1px solid var(--border-subtle, #303030); border-radius: 3px; padding: 2px; }
+        #sim-workspace .sim-seg-btn { background: transparent; border: 1px solid transparent; color: var(--text-secondary, #b0b0b0); border-radius: 2px; padding: 4px 8px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; cursor: pointer; }
         #sim-workspace .sim-seg-btn.active { background: #da291c; border-color: #da291c; color: #ffffff; }
-        #sim-workspace .sim-lap-wrap { display: inline-flex; align-items: center; gap: 4px; background: #222222; border: 1px solid #303030; border-radius: 3px; padding: 2px 4px; }
-        #sim-workspace .sim-lap-select { background: #181818; color: #ffffff; border: 1px solid #303030; border-radius: 2px; font-family: var(--font-mono); font-size: 11px; font-weight: 700; padding: 3px 6px; }
+        #sim-workspace .sim-lap-wrap { display: inline-flex; align-items: center; gap: 4px; background: var(--bg-surface, #222222); border: 1px solid var(--border-subtle, #303030); border-radius: 3px; padding: 2px 4px; }
+        #sim-workspace .sim-lap-select { background: var(--bg-canvas, #181818); color: var(--text-primary, #ffffff); border: 1px solid var(--border-subtle, #303030); border-radius: 2px; font-family: var(--font-mono); font-size: 11px; font-weight: 700; padding: 3px 6px; }
         #sim-workspace button:disabled,
         #sim-workspace button.active:disabled,
         #sim-workspace select:disabled,
         #sim-workspace input:disabled {
-          background: #262626 !important;
-          border-color: #383838 !important;
-          color: #767676 !important;
-          opacity: 0.65 !important;
+          background: var(--bg-elevated, #262626) !important;
+          border-color: var(--border-strong, #383838) !important;
+          color: var(--text-muted, #767676) !important;
+          opacity: 0.72 !important;
           cursor: not-allowed !important;
           pointer-events: none !important;
         }
-        #sim-workspace .sim-scrubber-bar { position: relative; display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 8px 10px; background: #222222; border: 1px solid #303030; border-radius: 4px; }
+        #sim-workspace .sim-scrubber-bar { position: relative; display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 8px 10px; background: var(--bg-surface, #222222); border: 1px solid var(--border-subtle, #303030); border-radius: 4px; }
         #sim-workspace .sim-scrubber-track-wrap { position: relative; flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 3px; min-width: 0; }
         #sim-workspace .sim-scrubber-marker-strip { position: relative; height: 32px; margin: 0 7px; pointer-events: auto; z-index: 4; }
         #sim-workspace .sim-scrubber-marker-strip:empty { display: none; }
@@ -608,7 +610,7 @@ export class SimViewController {
         #sim-workspace .sim-tt-lap { color: #b0b0b0; font-variant-numeric: tabular-nums; }
         #sim-workspace .sim-tt-drv { color: #ffffff; background: #303030; padding: 1px 5px; border-radius: 2px; }
         #sim-workspace .sim-tt-detail { font-size: 11.5px; line-height: 1.35; color: #e5e7eb; }
-        #sim-workspace .sim-scrubber-time { font-family: var(--font-mono); font-size: 11px; font-weight: 700; color: #b0b0b0; min-width: 108px; text-align: right; font-variant-numeric: tabular-nums; }
+        #sim-workspace .sim-scrubber-time { font-family: var(--font-mono); font-size: 11px; font-weight: 700; color: var(--text-secondary, #b0b0b0); min-width: 108px; text-align: right; font-variant-numeric: tabular-nums; }
         #sim-workspace .sim-th-scrubber-bar { display: none; position: absolute; bottom: 12px; left: 12px; right: 12px; z-index: 25; align-items: center; gap: 10px; padding: 8px 12px; background: rgba(24, 24, 24, 0.90); border: 1px solid #303030; border-radius: 8px; backdrop-filter: blur(6px); }
         #sim-canvas-wrap.is-theatre .sim-th-scrubber-bar,
         #sim-canvas-wrap:fullscreen .sim-th-scrubber-bar { display: flex; }
@@ -639,15 +641,19 @@ export class SimViewController {
           }
         }
         #sim-workspace .sim-flags-banner { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; min-height: 22px; }
-        #sim-workspace .sim-status-pill { font-family: var(--font-mono); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; padding: 2px 7px; border-radius: 2px; border: 1px solid #444444; background: #222222; color: #b0b0b0; }
+        #sim-workspace .sim-status-pill { font-family: var(--font-mono); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; padding: 2px 7px; border-radius: 2px; border: 1px solid var(--border-strong, #444444); background: var(--bg-surface, #222222); color: var(--text-secondary, #b0b0b0); }
         #sim-workspace .sim-status-pill.flag-pit { border-color: #38bdf8; color: #7dd3fc; background: rgba(56, 189, 248, 0.14); }
         #sim-workspace .sim-status-pill.flag-sc { border-color: #eab308; color: #fde047; background: rgba(234, 179, 8, 0.16); }
         #sim-workspace .sim-status-pill.flag-vsc { border-color: #f97316; color: #fdba74; background: rgba(249, 115, 22, 0.16); }
         #sim-workspace .sim-status-pill.flag-del { border-color: #da291c; color: #fca5a5; background: rgba(218, 41, 28, 0.18); }
         #sim-workspace .sim-status-pill.flag-miss { border-color: #da291c; color: #ffffff; background: #da291c; }
+        [data-theme="light"] #sim-workspace .sim-status-pill.flag-pit { color: #0369a1; border-color: #0284c7; background: rgba(2, 132, 199, 0.12); }
+        [data-theme="light"] #sim-workspace .sim-status-pill.flag-sc { color: #854d0e; border-color: #ca8a04; background: rgba(202, 138, 4, 0.14); }
+        [data-theme="light"] #sim-workspace .sim-status-pill.flag-vsc { color: #9a3412; border-color: #ea580c; background: rgba(234, 88, 12, 0.14); }
+        [data-theme="light"] #sim-workspace .sim-status-pill.flag-del { color: #991b1b; border-color: #dc2626; background: rgba(220, 38, 38, 0.12); }
         #sim-workspace .sim-offscreen-pill { position: absolute; z-index: 6; pointer-events: none; font-family: var(--font-mono); font-size: 11px; font-weight: 700; color: #ffffff; background: rgba(24, 24, 24, 0.92); border: 1.5px solid var(--tag-color, #22d3ee); border-radius: 3px; padding: 3px 8px; white-space: nowrap; }
         #sim-workspace .sim-offscreen-pill.hidden { display: none; }
-        #sim-workspace .sim-tyre-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-family: var(--font-mono); font-size: 11px; color: #b0b0b0; padding-top: 2px; border-top: 1px solid #303030; }
+        #sim-workspace .sim-tyre-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary, #b0b0b0); padding-top: 2px; border-top: 1px solid var(--border-subtle, #303030); }
         #sim-workspace .sim-driver-card { border-radius: 4px; }
         #sim-workspace .sim-stat-card { border-radius: 4px; }
         #sim-workspace .sim-canvas-wrap { border-radius: 4px; background: #121316; }
@@ -1080,7 +1086,9 @@ export class SimViewController {
     if (![1, 4, 8, 16].includes(s)) return;
     this.speed = s;
     for (const b of this.speedBtns) {
-      b.classList.toggle('active', Number(b.dataset.simSpeed) === s);
+      const on = Number(b.dataset.simSpeed) === s;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
     }
   }
 
@@ -1088,7 +1096,9 @@ export class SimViewController {
     if (!['both', 'car1', 'car2', 'overview'].includes(mode)) return;
     this.cameraMode = mode;
     for (const b of this.camBtns) {
-      b.classList.toggle('active', b.dataset.simCam === mode);
+      const on = b.dataset.simCam === mode;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
     }
     this._camSnapNext = true;
     this.draw(0);
@@ -1098,12 +1108,15 @@ export class SimViewController {
     if (!['lap', 'fastest'].includes(mode) || this.replayMode === mode) return;
     this.replayMode = mode;
     for (const b of this.modeBtns) {
-      b.classList.toggle('active', b.dataset.simMode === mode);
+      const on = b.dataset.simMode === mode;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
     }
     if (mode === 'fastest' && this.continuous) {
       this.continuous = false;
       this._syncContinuousButtons();
     }
+    store.update({ simMode: mode }, { syncUrl: store.state.viewMode === 'sim', notify: false });
     this.elapsedSec = 0;
     this.pause();
     this._camSnapNext = true;
@@ -1114,8 +1127,11 @@ export class SimViewController {
     if (!['race', 'ghost'].includes(mode) || this.syncMode === mode) return;
     this.syncMode = mode;
     for (const b of this.syncBtns) {
-      b.classList.toggle('active', b.dataset.simSync === mode);
+      const on = b.dataset.simSync === mode;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
     }
+    store.update({ simSync: mode }, { syncUrl: store.state.viewMode === 'sim', notify: false });
     this.elapsedSec = 0;
     this.pause();
     this._camSnapNext = true;
@@ -1167,6 +1183,7 @@ export class SimViewController {
     if (clamped === this.selectedLap && this._session?.mode === 'lap') return;
     this.selectedLap = clamped;
     if (this.lapSelect) this.lapSelect.value = String(clamped);
+    store.update({ simLap: clamped, simMode: this.replayMode, simSync: this.syncMode }, { syncUrl: store.state.viewMode === 'sim', notify: false });
     this.elapsedSec = 0;
     this.pause();
     this._camSnapNext = true;
@@ -1944,10 +1961,15 @@ export class SimViewController {
       this._updateLowerThirdBanner();
       this.elapsedSec = 0;
       this.pause({ skipDraw: true });
+      const urlSimLap = Number(store.state.simLap);
       const refLapNum = Number(store.state.telemetry?.laps?.[0]?.lap_number);
-      this.selectedLap = Number.isFinite(refLapNum) && refLapNum >= 1
-        ? Math.min(this.totalLaps, refLapNum)
-        : 1;
+      if (Number.isFinite(urlSimLap) && urlSimLap > 1) {
+        this.selectedLap = Math.max(1, Math.min(this.totalLaps > 1 ? this.totalLaps : urlSimLap, Math.round(urlSimLap)));
+      } else {
+        this.selectedLap = Number.isFinite(refLapNum) && refLapNum >= 1
+          ? Math.min(this.totalLaps, refLapNum)
+          : 1;
+      }
       this._clearSimCardReadouts();
       if (this.subtitleEl) this.subtitleEl.textContent = this._buildSessionSubtitle();
     } else if (analysis) {
@@ -2328,7 +2350,8 @@ export class SimViewController {
         this._lapTimeline,
       );
       if (!rc.supported) {
-        pills.push('<span class="sim-status-pill">Race Clock: Start-Aligned (No Cumulative Gap)</span>');
+        const why = rc.reason ? ` (${rc.reason})` : ' (No Cumulative Gap)';
+        pills.push(`<span class="sim-status-pill">Race Clock: Start-Aligned${why}</span>`);
       }
     }
     this.flagsBannerEl.innerHTML = pills.join('');
@@ -2857,7 +2880,7 @@ export class SimViewController {
 
     // Spatial separation fallback ONLY in Race Clock mode (e.g. Lap 1 standing start grid slots).
     // In Ghost Start mode, cars launch side-by-side at t=0 so GAP must start at +0.000s.
-    if (this.syncMode === 'race' && gapVal !== null && gapVal < 0.01 && s1 && s2 && this._worldTransform) {
+    if (this.syncMode === 'race' && !this._isNonRaceSession() && gapVal !== null && gapVal < 0.01 && s1 && s2 && this._worldTransform) {
       const w1 = this._toWorld(s1.x, s1.y);
       const w2 = this._toWorld(s2.x, s2.y);
       const spatialDist = Math.hypot(w1.x - w2.x, w1.z - w2.z);

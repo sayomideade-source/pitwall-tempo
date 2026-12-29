@@ -16,6 +16,9 @@ export const DEFAULT_STATE = {
   theme: 'dark', // 'dark' | 'light'
   telemetryLapIds: [], // e.g. ['14:36', '55:37']
   customLapColors: {}, // lap_id -> '#hex'
+  simLap: 1,
+  simMode: 'lap', // 'lap' | 'fastest'
+  simSync: 'race', // 'race' | 'ghost'
 };
 
 export const COMPOUND_META = {
@@ -183,6 +186,9 @@ export class Store {
       pitLoss: DEFAULT_STATE.pitLoss,
       viewMode: DEFAULT_STATE.viewMode,
       telemetryLapIds: [],
+      simLap: DEFAULT_STATE.simLap,
+      simMode: DEFAULT_STATE.simMode,
+      simSync: DEFAULT_STATE.simSync,
       explicitSessionFromUrl: false,
       explicitDriversFromUrl: false,
     };
@@ -293,6 +299,23 @@ export class Store {
       }
     }
 
+    if (params.has('sim_lap')) {
+      const sl = Number.parseInt(params.get('sim_lap'), 10);
+      if (Number.isFinite(sl) && sl >= 1 && sl <= 500) {
+        patch.simLap = sl;
+      }
+    }
+
+    if (params.has('sim_mode')) {
+      const sm = params.get('sim_mode');
+      if (sm === 'lap' || sm === 'fastest') patch.simMode = sm;
+    }
+
+    if (params.has('sim_sync')) {
+      const ss = params.get('sim_sync');
+      if (ss === 'race' || ss === 'ghost') patch.simSync = ss;
+    }
+
     patch.urlWarnings = warnings;
     Object.assign(this.state, patch);
   }
@@ -320,6 +343,17 @@ export class Store {
     }
     if (s.telemetryLapIds.length > 0) {
       params.set('laps', s.telemetryLapIds.join(','));
+    }
+    if (s.viewMode === 'sim') {
+      if (Number.isFinite(Number(s.simLap)) && Number(s.simLap) >= 1) {
+        params.set('sim_lap', String(Math.round(Number(s.simLap))));
+      }
+      if (s.simMode && s.simMode !== 'lap') {
+        params.set('sim_mode', String(s.simMode));
+      }
+      if (s.simSync && s.simSync !== 'race') {
+        params.set('sim_sync', String(s.simSync));
+      }
     }
     const base = `${window.location.origin}${window.location.pathname}`;
     return `${base}?${params.toString()}`;

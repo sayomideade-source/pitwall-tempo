@@ -18,18 +18,21 @@ function resolveLapSectorBounds(lap, telemetry) {
       }
     }
   }
-  return [33.3, 66.7];
+  return null;
 }
 
 function buildSectorMarkLines(laps, telemetry, lapColors, palette) {
   if (!Array.isArray(laps) || laps.length === 0) return [];
   const refIdx = Math.max(0, laps.findIndex((l) => l.lap_id === telemetry?.reference_lap_id));
-  const resolved = laps.map((lap) => ({
-    code: lap.driver_code || '',
-    color: lapColors[lap.lap_id] || normalizeHexColor(lap.team_colour),
-    lineType: lap.is_secondary_style ? 'dashed' : 'solid',
-    bounds: resolveLapSectorBounds(lap, telemetry),
-  }));
+  const resolved = laps
+    .map((lap) => ({
+      code: lap.driver_code || '',
+      color: lapColors[lap.lap_id] || normalizeHexColor(lap.team_colour),
+      lineType: lap.is_secondary_style ? 'dashed' : 'solid',
+      bounds: resolveLapSectorBounds(lap, telemetry),
+    }))
+    .filter((r) => Array.isArray(r.bounds));
+  if (resolved.length === 0) return [];
 
   const marks = [];
   const tags = ['S2', 'S3'];
@@ -85,7 +88,21 @@ export class TelemetryChartsManager {
 
   init(theme = 'dark') {
     const echarts = window.echarts;
-    if (!echarts) return;
+    if (!echarts) {
+      for (const ch of TELEMETRY_CHANNELS) {
+        const dom = document.getElementById(ch.elId);
+        if (dom && !dom.dataset.cdnFallback) {
+          dom.dataset.cdnFallback = '1';
+          dom.innerHTML = '<div style="padding:16px;text-align:center;color:var(--text-secondary);font-size:12px;">Charts unavailable (chart library CDN blocked or failed to load).</div>';
+        }
+      }
+      const easyDom = document.getElementById('easy-speed-chart');
+      if (easyDom && !easyDom.dataset.cdnFallback) {
+        easyDom.dataset.cdnFallback = '1';
+        easyDom.innerHTML = '<div style="padding:16px;text-align:center;color:var(--text-secondary);font-size:12px;">Charts unavailable (chart library CDN blocked or failed to load).</div>';
+      }
+      return;
+    }
 
     for (const ch of TELEMETRY_CHANNELS) {
       const dom = document.getElementById(ch.elId);

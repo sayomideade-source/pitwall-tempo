@@ -18,6 +18,7 @@
 <script src="https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js" integrity="sha384-RRHfJ6w1mTlKUBMYT/hvnRiOzEB/vyRV3DrQOseb6oYfvaZSfdd0byS4bHps0k2R" crossorigin="anonymous"></script>
 </head>
 <body>
+<noscript><div role="alert" style="padding:14px 20px;background:#7f1d1d;color:#ffffff;font-family:sans-serif;font-size:13px;border-bottom:1px solid #ef4444;">JavaScript is required to load OpenF1 session data, charts, and 3D circuit replay. Please enable JavaScript and reload this page.</div></noscript>
 <header class="topbar">
 <div class="topbar-brand">
 <div class="brand-emblem" aria-hidden="true"><span class="emblem-stripe stripe-red"></span><span class="emblem-stripe stripe-cyan"></span></div>
@@ -28,12 +29,12 @@
 </div>
 <nav class="view-switcher" role="tablist" aria-label="Workspace View Mode">
 <span class="view-tab-pill" aria-hidden="true"></span>
-<button type="button" class="view-tab active" data-view="easy" role="tab" aria-selected="true">Easy View</button>
-<button type="button" class="view-tab" data-view="combined" role="tab" aria-selected="false">Advanced View <span class="tab-count-pill" id="adv-lap-count-pill">0 laps</span></button>
-<button type="button" class="view-tab" data-view="sim" role="tab" aria-selected="false">Sim</button>
+<button type="button" class="view-tab active" data-view="easy" role="tab" aria-selected="true" tabindex="0">Easy View</button>
+<button type="button" class="view-tab" data-view="combined" role="tab" aria-selected="false" tabindex="-1">Advanced View <span class="tab-count-pill" id="adv-lap-count-pill">0 laps</span></button>
+<button type="button" class="view-tab" data-view="sim" role="tab" aria-selected="false" tabindex="-1">Sim</button>
 </nav>
 <div class="topbar-actions">
-<span class="status-indicator" id="global-status-pill" aria-live="polite">Ready</span>
+<span class="status-indicator" id="global-status-pill" aria-live="polite">Initializing…</span>
 <button type="button" class="btn btn-ghost" id="theme-toggle" title="Toggle Theme"><span id="theme-toggle-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg></span><span id="theme-toggle-label">Light</span></button>
 <button type="button" class="btn btn-secondary" id="export-csv-btn" title="Download cleaned session laps CSV">Export CSV</button>
 <button type="button" class="btn btn-primary" id="share-link-btn" title="Copy deep-linked URL">Share Link</button>

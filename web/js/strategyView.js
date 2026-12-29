@@ -241,17 +241,17 @@ function findMatchedStintComparison(cleanLaps, codeA, codeB, paceCol) {
     const compB = String(lapsB[0]?.compound || '').toUpperCase();
     if (!compA || compA === 'UNKNOWN' || compA !== compB) continue;
 
-    const minA = Math.min(...lapsA.map((l) => Number(l.lap_number)));
-    const maxA = Math.max(...lapsA.map((l) => Number(l.lap_number)));
-    const minB = Math.min(...lapsB.map((l) => Number(l.lap_number)));
-    const maxB = Math.max(...lapsB.map((l) => Number(l.lap_number)));
-    const overlapStart = Math.max(minA, minB);
-    const overlapEnd = Math.min(maxA, maxB);
-    if (overlapEnd < overlapStart) continue;
+    const mapA = new Map(lapsA.map((l) => [Number(l.lap_number), l]));
+    const mapB = new Map(lapsB.map((l) => [Number(l.lap_number), l]));
+    const sharedLaps = Array.from(mapA.keys())
+      .filter((ln) => mapB.has(ln))
+      .sort((a, b) => a - b);
+    if (sharedLaps.length < 3) continue;
 
-    const winA = lapsA.filter((l) => Number(l.lap_number) >= overlapStart && Number(l.lap_number) <= overlapEnd);
-    const winB = lapsB.filter((l) => Number(l.lap_number) >= overlapStart && Number(l.lap_number) <= overlapEnd);
-    if (winA.length < 3 || winB.length < 3) continue;
+    const overlapStart = sharedLaps[0];
+    const overlapEnd = sharedLaps[sharedLaps.length - 1];
+    const winA = sharedLaps.map((ln) => mapA.get(ln));
+    const winB = sharedLaps.map((ln) => mapB.get(ln));
 
     const meanAdjA = winA.reduce((acc, l) => acc + Number(l[paceCol]), 0) / winA.length;
     const meanAdjB = winB.reduce((acc, l) => acc + Number(l[paceCol]), 0) / winB.length;
@@ -267,6 +267,7 @@ function findMatchedStintComparison(cleanLaps, codeA, codeB, paceCol) {
       overlapEnd,
       nA: winA.length,
       nB: winB.length,
+      pairedCount: sharedLaps.length,
       adjGap: meanAdjB - meanAdjA,
       rawGap: meanRawA != null && meanRawB != null ? Math.abs(meanRawB - meanRawA) : null,
     };

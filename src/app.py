@@ -50,6 +50,7 @@ LAP_OUTPUT_COLUMNS = [
     "team_colour",
     "is_secondary_teammate",
     "lap_number",
+    "date_start",
     "stint_number",
     "compound",
     "tyre_age",
@@ -231,7 +232,11 @@ def _compute_top_drivers(
         if df_drv.empty:
             ranked.append((2, float("inf"), dn, None, d))
             continue
-        cleaned = clean_laps(df_drv, neutralized)
+        cleaned = clean_laps(
+            df_drv,
+            neutralized,
+            deleted_laps_by_driver=get_deleted_laps_by_driver(race_control, laps_by_driver=laps_by_drv),
+        )
         clean_valid = cleaned[cleaned["is_clean"] & cleaned["lap_duration"].notna()]
         if not clean_valid.empty:
             best = clean_valid.sort_values("lap_duration", ascending=True).iloc[0]
@@ -350,10 +355,10 @@ def _parse_lap_pairs(laps_param: str) -> list[tuple[int, int]]:
                 detail=f"Non-integer driver:lap token '{token}'. Expected 'driver:lap' (e.g. '14:36').",
             ) from exc
 
-        if drv_num < 1 or drv_num > 99 or lap_num < 1 or lap_num > 120:
+        if drv_num < 1 or drv_num > 99 or lap_num < 1 or lap_num > 500:
             raise HTTPException(
                 status_code=400,
-                detail=f"Out-of-range driver:lap token '{token}'. Driver must be 1-99 and lap 1-120.",
+                detail=f"Out-of-range driver:lap token '{token}'. Driver must be 1-99 and lap 1-500.",
             )
         pair = (drv_num, lap_num)
         if pair not in seen:
@@ -609,7 +614,11 @@ def _build_replay_events(
             continue
 
         if is_deleted:
-            ev_drv, ev_lap = parse_deleted_lap_event(ev)
+            laps_lookup = {
+                int(dn): list(lmap.values())
+                for dn, lmap in (laps_by_drv or {}).items()
+            }
+            ev_drv, ev_lap = parse_deleted_lap_event(ev, laps_by_driver=laps_lookup)
             if ev_lap is None or ev_lap < 1 or (total_laps > 0 and ev_lap > total_laps):
                 continue
             if ev_drv is None or ev_drv not in drv_set:
@@ -861,6 +870,9 @@ def create_app(
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        req_path = request.url.path
+        if req_path == "/" or req_path.endswith(".html") or req_path.endswith(".js") or req_path.endswith(".css"):
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
     @application.exception_handler(requests.Timeout)
@@ -1093,7 +1105,10 @@ def create_app(
         session_name = str(session_meta.get("session_name") or session_type)
         is_race = _is_race_session(session_type, session_name)
 
-        race_control = api_client.get_race_control(session_key) or [] if is_race else []
+        try:
+            race_control = api_client.get_race_control(session_key) or []
+        except requests.RequestException:
+            race_control = []
         neutralized_set = get_neutralized_laps(race_control) if is_race else set()
         neutralized_list = sorted(int(lap) for lap in neutralized_set)
         effective_fuel_effect = float(fuel_effect) if is_race else 0.0
@@ -1169,7 +1184,10 @@ def create_app(
             if sec_col not in df_all.columns:
                 df_all[sec_col] = None
 
-        deleted_by_drv = get_deleted_laps_by_driver(race_control) if is_race else {}
+        laps_by_drv_for_del: dict[int, list[dict[str, Any]]] = {}
+        for drv_num, grp in df_all.groupby("driver_number", sort=False):
+            laps_by_drv_for_del[int(drv_num)] = grp[["lap_number", "lap_duration"]].to_dict(orient="records")
+        deleted_by_drv = get_deleted_laps_by_driver(race_control, laps_by_driver=laps_by_drv_for_del)
         df_all = clean_laps(
             df_all,
             neutralized_laps=neutralized_set,
@@ -1314,6 +1332,18 @@ def create_app(
                 laps_cache[drv_num] = api_client.get_laps(session_key, drv_num) or []
             if drv_num not in stints_cache:
                 stints_cache[drv_num] = api_client.get_stints(session_key, drv_num) or []
+
+            drv_lap_nums = [
+                int(row["lap_number"])
+                for row in laps_cache[drv_num]
+                if row.get("lap_number") is not None
+            ]
+            max_drv_lap = max(drv_lap_nums) if drv_lap_nums else 0
+            if max_drv_lap > 0 and lap_num > max_drv_lap:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Lap {lap_num} exceeds available session laps ({max_drv_lap}) for driver {drv_num}.",
+                )
 
             lap_entry = next(
                 (
@@ -1497,9 +1527,15 @@ def create_app(
         if driver_numbers and successful_laps_fetches == 0 and last_laps_exc is not None:
             raise last_laps_exc
 
+        laps_lookup_idx = {int(dn): list(m.values()) for dn, m in laps_by_drv.items()}
         laps_out: list[dict[str, Any]] = []
         for lap_num in range(1, comparison_total_laps + 1):
-            rc_flags = get_race_control_lap_flags(race_control, lap_num, driver_numbers)
+            rc_flags = get_race_control_lap_flags(
+                race_control,
+                lap_num,
+                driver_numbers,
+                laps_by_driver=laps_lookup_idx,
+            )
             any_pit = False
             any_missing_telemetry = False
             any_deleted = bool(rc_flags["deleted"])
@@ -1602,7 +1638,16 @@ def create_app(
         session_name = str(session_meta.get("session_name") or session_type)
         is_race = _is_race_session(session_type, session_name)
         race_control = api_client.get_race_control(session_key) or []
-        rc_flags = get_race_control_lap_flags(race_control, lap, driver_numbers)
+        replay_laps_by_drv: dict[int, list[dict[str, Any]]] = {
+            int(dn): (api_client.get_laps(session_key, dn) or [])
+            for dn in driver_numbers
+        }
+        rc_flags = get_race_control_lap_flags(
+            race_control,
+            lap,
+            driver_numbers,
+            laps_by_driver=replay_laps_by_drv,
+        )
 
         comparison_total_laps = 0
         any_pit = False
@@ -1612,7 +1657,7 @@ def create_app(
 
         for drv_num in driver_numbers:
             drv_meta = roster_by_num[drv_num]
-            drv_laps = api_client.get_laps(session_key, drv_num) or []
+            drv_laps = replay_laps_by_drv[int(drv_num)]
             drv_stints = api_client.get_stints(session_key, drv_num) or []
             drv_pits = api_client.get_pit(session_key, drv_num) or [] if hasattr(api_client, "get_pit") else []
             transitions = get_corroborated_pit_transitions(drv_stints, drv_laps, drv_pits)

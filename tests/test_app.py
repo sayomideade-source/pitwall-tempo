@@ -601,7 +601,11 @@ def test_compute_corner_minisector_insights():
     assert res["has_insights"] is True
     assert len(res["segments"]) == 6
     assert res["segments"][0]["abs_delta_s"] >= res["segments"][1]["abs_delta_s"]
-    assert res["segments"][0]["label"].startswith("Sector ")
+    assert res["sector_boundaries_estimated"] is True
+    assert "Sector N/A" in res["segments"][0]["label"]
+    res_with_bounds = compute_corner_minisector_insights(tel, top_n=6, sector_boundaries_pct=(33.3, 66.7))
+    assert res_with_bounds["sector_boundaries_estimated"] is False
+    assert res_with_bounds["segments"][0]["label"].startswith("Sector ")
     assert compute_corner_minisector_insights({"laps": [tel["laps"][0]]})["has_insights"] is False
 
 
@@ -1648,6 +1652,291 @@ def test_empty_laps_session_returns_zero_totals_across_analysis_index_and_replay
         assert body["session_total_laps"] is None
         if expect_laps_key:
             assert body["laps"] == []
+
+
+def test_p1_1_analysis_exposes_date_start_and_missing_row_safety():
+    """P1-1: /analysis must expose date_start so replay GAP uses lap-start separation."""
+
+    class QatarMissingRowStub(StubOpenF1Client):
+        def get_session_by_key(self, session_key: int):
+            return {"session_key": session_key, "session_type": "Race", "session_name": "Race"}
+
+        def get_drivers(self, session_key: int):
+            return [
+                {"driver_number": 5, "name_acronym": "BOR", "full_name": "Gabriel Bortoleto", "team_name": "Kick Sauber", "team_colour": "52E252"},
+                {"driver_number": 23, "name_acronym": "ALB", "full_name": "Alexander Albon", "team_name": "Williams", "team_colour": "64C4FF"},
+            ]
+
+        def get_stints(self, session_key: int, driver_number: int):
+            return [{"stint_number": 1, "lap_start": 1, "lap_end": 41, "compound": "MEDIUM", "tyre_age_at_start": 0}]
+
+        def get_race_control(self, session_key: int):
+            return []
+
+        def get_laps(self, session_key: int, driver_number: int):
+            t0 = datetime(2025, 11, 30, 16, 0, 0, tzinfo=timezone.utc)
+            laps = []
+            # BOR (5) is missing row 20 (duration ~89.845s); ALB (23) has all 40 rows.
+            # At L40, real date_start separation is 66.376s (BOR behind ALB).
+            for n in range(1, 41):
+                if driver_number == 5 and n == 20:
+                    continue
+                if driver_number == 23:
+                    dt = t0 + timedelta(seconds=(n - 1) * 89.845)
+                else:
+                    # BOR starts L40 66.376s after ALB
+                    dt = t0 + timedelta(seconds=(n - 1) * 89.845 + (66.376 if n >= 21 else 0.0))
+                laps.append(
+                    {
+                        "lap_number": n,
+                        "date_start": dt.isoformat(),
+                        "lap_duration": 89.845,
+                        "duration_sector_1": 30.0,
+                        "duration_sector_2": 30.0,
+                        "duration_sector_3": 29.845,
+                        "is_pit_out_lap": False,
+                    }
+                )
+            return laps
+
+    client = TestClient(create_app(QatarMissingRowStub()))
+    res = client.get("/api/sessions/11428/analysis?drivers=5,23")
+    assert res.status_code == 200
+    body = res.json()
+    bor_l40 = next(r for r in body["laps"] if r["driver_number"] == 5 and r["lap_number"] == 40)
+    alb_l40 = next(r for r in body["laps"] if r["driver_number"] == 23 and r["lap_number"] == 40)
+    assert bor_l40.get("date_start") is not None
+    assert alb_l40.get("date_start") is not None
+
+
+def test_p1_2_deleted_qualifying_lap_excluded_by_time_match():
+    """P1-2: Bahrain Qualifying 7768 GAS L5 (91.818s, announced as LAP 6) must be excluded."""
+
+    class BahrainQuali7768Stub(StubOpenF1Client):
+        def get_session_by_key(self, session_key: int):
+            return {"session_key": session_key, "session_type": "Qualifying", "session_name": "Qualifying"}
+
+        def get_drivers(self, session_key: int):
+            return [
+                {"driver_number": 10, "name_acronym": "GAS", "full_name": "Pierre Gasly", "team_name": "Alpine", "team_colour": "0093CC"},
+                {"driver_number": 31, "name_acronym": "OCO", "full_name": "Esteban Ocon", "team_name": "Alpine", "team_colour": "0093CC"},
+            ]
+
+        def get_stints(self, session_key: int, driver_number: int):
+            return [{"stint_number": 1, "lap_start": 1, "lap_end": 6, "compound": "SOFT", "tyre_age_at_start": 0}]
+
+        def get_race_control(self, session_key: int):
+            return [
+                {
+                    "lap_number": None,
+                    "category": "Other",
+                    "flag": None,
+                    "driver_number": None,
+                    "message": "CAR 10 (GAS) TIME 1:31.818 DELETED - TRACK LIMITS AT TURN 15 LAP 6 18:25:44",
+                }
+            ]
+
+        def get_laps(self, session_key: int, driver_number: int):
+            if driver_number == 10:
+                return [
+                    {"lap_number": 1, "lap_duration": 132.06, "is_pit_out_lap": True, "date_start": "2023-03-04T15:13:30.625000+00:00"},
+                    {"lap_number": 2, "lap_duration": 92.181, "is_pit_out_lap": False, "date_start": "2023-03-04T15:15:42.685000+00:00"},
+                    {"lap_number": 3, "lap_duration": 112.506, "is_pit_out_lap": False, "date_start": "2023-03-04T15:17:14.902000+00:00"},
+                    {"lap_number": 4, "lap_duration": 309.12, "is_pit_out_lap": True, "date_start": "2023-03-04T15:21:55.772000+00:00"},
+                    {"lap_number": 5, "lap_duration": 91.818, "is_pit_out_lap": False, "date_start": "2023-03-04T15:24:16.520000+00:00"},
+                    {"lap_number": 6, "lap_duration": 114.566, "is_pit_out_lap": False, "date_start": "2023-03-04T15:25:48.377000+00:00"},
+                ]
+            return [
+                {"lap_number": 1, "lap_duration": 130.0, "is_pit_out_lap": True, "date_start": "2023-03-04T15:13:30+00:00"},
+                {"lap_number": 2, "lap_duration": 92.500, "is_pit_out_lap": False, "date_start": "2023-03-04T15:15:40+00:00"},
+            ]
+
+    client = TestClient(create_app(BahrainQuali7768Stub()))
+    res = client.get("/api/sessions/7768/analysis?drivers=10,31")
+    assert res.status_code == 200
+    body = res.json()
+    gas_laps = {r["lap_number"]: r for r in body["laps"] if r["driver_number"] == 10}
+    assert gas_laps[5]["is_clean"] is False
+    assert gas_laps[5]["exclude_reason"] == "deleted_lap"
+    assert gas_laps[6]["is_clean"] is True
+    gas_best = next(e for e in body["fastest_clean_laps"] if e["driver_number"] == 10)
+    assert gas_best["lap_number"] == 2
+    assert gas_best["lap_duration_s"] == 92.181
+
+    # Also verify Sprint Qualifying deletion handling
+    class SprintQualiStub(BahrainQuali7768Stub):
+        def get_session_by_key(self, session_key: int):
+            return {"session_key": session_key, "session_type": "Qualifying", "session_name": "Sprint Qualifying"}
+
+    sq_client = TestClient(create_app(SprintQualiStub()))
+    sq_res = sq_client.get("/api/sessions/7769/analysis?drivers=10,31")
+    assert sq_res.status_code == 200
+    sq_gas_best = next(e for e in sq_res.json()["fastest_clean_laps"] if e["driver_number"] == 10)
+    assert sq_gas_best["lap_duration_s"] == 92.181
+
+    # Deletion marker in lap-index must sit on L5, not L6
+    idx_res = client.get("/api/sessions/7768/lap-index?drivers=10,31")
+    assert idx_res.status_code == 200
+    idx_laps = {l["lap"]: l for l in idx_res.json()["laps"]}
+    assert idx_laps[5]["flags"]["deleted"] is True
+    assert idx_laps[6]["flags"]["deleted"] is False
+
+
+def test_p1_3_telemetry_accepts_in_session_lap_above_120_with_session_bounds():
+    """P1-3: /telemetry must accept in-session laps >120 (e.g. 11468 SAI L124) and reject beyond session."""
+
+    class TestingTelemetry11468Stub(StubOpenF1Client):
+        def get_session_by_key(self, session_key: int):
+            return {"session_key": session_key, "session_type": "Practice", "session_name": "Day 3"}
+
+        def get_drivers(self, session_key: int):
+            return [
+                {"driver_number": 55, "name_acronym": "SAI", "full_name": "Carlos Sainz", "team_name": "Williams", "team_colour": "64C4FF"},
+                {"driver_number": 23, "name_acronym": "ALB", "full_name": "Alexander Albon", "team_name": "Williams", "team_colour": "64C4FF"},
+            ]
+
+        def get_stints(self, session_key: int, driver_number: int):
+            return [{"stint_number": 1, "lap_start": 1, "lap_end": 141, "compound": "MEDIUM", "tyre_age_at_start": 0}]
+
+        def get_laps(self, session_key: int, driver_number: int):
+            return [
+                {
+                    "lap_number": n,
+                    "lap_duration": 94.342 if n == 124 else 95.0,
+                    "duration_sector_1": 30.0,
+                    "duration_sector_2": 40.0,
+                    "duration_sector_3": 24.342 if n == 124 else 25.0,
+                    "date_start": "2026-02-20T12:00:00+00:00",
+                }
+                for n in range(1, 142)
+            ]
+
+    client = TestClient(create_app(TestingTelemetry11468Stub()))
+    ok = client.get("/api/sessions/11468/telemetry?laps=55:124")
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["laps"][0]["lap_number"] == 124
+
+    # Combined telemetry request >120 also works
+    ok_both = client.get("/api/sessions/11468/telemetry?laps=55:124,23:124")
+    assert ok_both.status_code == 200, ok_both.text
+    assert len(ok_both.json()["laps"]) == 2
+
+    # Beyond session laps rejected cleanly
+    beyond = client.get("/api/sessions/11468/telemetry?laps=55:142")
+    assert beyond.status_code == 400
+
+
+def test_p1_4_infringement_notices_never_create_neutralized_spans():
+    """P1-4: Infringement/investigation messages mentioning SC/VSC must NOT create spans."""
+    from src.analysis import extract_neutralized_spans, get_neutralized_laps
+
+    # Real cached messages from Australia 9693
+    rc_9693 = [
+        {"lap_number": 1, "category": "SafetyCar", "message": "SAFETY CAR DEPLOYED"},
+        {"lap_number": 2, "category": "SafetyCar", "message": "SAFETY CAR THROUGH THE PIT LANE"},
+        {"lap_number": 5, "category": "Other", "message": "SAFETY CAR WILL USE START/FINISH STRAIGHT"},
+        {"lap_number": 7, "category": "SafetyCar", "message": "SAFETY CAR IN THIS LAP"},
+        {"lap_number": 8, "category": "Other", "message": "INCIDENT INVOLVING CAR 14 (ALO) NOTED - SAFETY CAR INFRINGEMENT"},
+        {"lap_number": 9, "category": "Other", "message": "INCIDENT INVOLVING CAR 22 (TSU) NOTED - SAFETY CAR INFRINGEMENT"},
+        {"lap_number": 9, "category": "Other", "message": "FIA STEWARDS: INCIDENT INVOLVING CAR 14 (ALO) UNDER INVESTIGATION - SAFETY CAR INFRINGEMENT"},
+        {"lap_number": 10, "category": "Other", "message": "FIA STEWARDS: INCIDENT INVOLVING CAR 22 (TSU) UNDER INVESTIGATION - SAFETY CAR INFRINGEMENT"},
+        {"lap_number": 18, "category": "Other", "message": "INCIDENT INVOLVING CAR 23 (ALB) NOTED - SAFETY CAR INFRINGEMENT"},
+        {"lap_number": 19, "category": "Other", "message": "FIA STEWARDS: INCIDENT INVOLVING CAR 23 (ALB) UNDER INVESTIGATION - SAFETY CAR INFRINGEMENT"},
+        {"lap_number": 20, "category": "Other", "message": "FIA STEWARDS: INCIDENT INVOLVING CAR 14 (ALO) NO FURTHER ACTION - SAFETY CAR INFRINGEMENT"},
+        {"lap_number": 34, "category": "SafetyCar", "message": "SAFETY CAR DEPLOYED"},
+        {"lap_number": 40, "category": "Other", "message": "LAPPED CARS MAY NOW OVERTAKE THE SAFETY CAR: 5, 31, 87, 30"},
+        {"lap_number": 41, "category": "SafetyCar", "message": "SAFETY CAR IN THIS LAP"},
+        {"lap_number": 47, "category": "SafetyCar", "message": "SAFETY CAR DEPLOYED"},
+        {"lap_number": 51, "category": "SafetyCar", "message": "SAFETY CAR IN THIS LAP"},
+    ]
+    n_9693 = get_neutralized_laps(rc_9693)
+    for false_lap in (8, 9, 10, 18, 19, 20):
+        assert false_lap not in n_9693, f"9693 false SC on L{false_lap}: {extract_neutralized_spans(rc_9693)}"
+    assert {1, 7, 34, 41, 47, 51} <= n_9693
+
+    # Real cached messages from Singapore 9165
+    rc_9165 = [
+        {"lap_number": 20, "category": "SafetyCar", "message": "SAFETY CAR DEPLOYED"},
+        {"lap_number": 22, "category": "SafetyCar", "message": "SAFETY CAR IN THIS LAP"},
+        {"lap_number": 44, "category": "SafetyCar", "message": "VIRTUAL SAFETY CAR DEPLOYED"},
+        {"lap_number": 45, "category": "SafetyCar", "message": "VIRTUAL SAFETY CAR ENDING"},
+        {"lap_number": 50, "category": "Other", "message": "PIT EXIT INCIDENT INVOLVING CARS 11 (PER) AND 23 (ALB) NOTED - VSC INFRINGEMENT"},
+        {"lap_number": 51, "category": "Other", "message": "FIA STEWARDS: PIT EXIT INCIDENT INVOLVING CARS 11 (PER) AND 23 (ALB) WILL BE INVESTIGATED AFTER THE RACE - VSC INFRINGEMENT"},
+    ]
+    n_9165 = get_neutralized_laps(rc_9165)
+    assert 50 not in n_9165 and 51 not in n_9165
+    assert {20, 21, 22, 44, 45} <= n_9165
+
+    # Real cached messages from Canada 11291
+    rc_11291 = [
+        {"lap_number": 3, "category": "Other", "message": "INCIDENT INVOLVING CARS 77 (BOT) AND 18 (STR) NOTED - STARTING PROCEDURE INFRINGEMENT - OUT OF POSITION AT SAFETY CAR LINE"},
+        {"lap_number": 10, "category": "Other", "message": "FIA STEWARDS: INCIDENT INVOLVING CARS 77 (BOT) AND 18 (STR) NO FURTHER ACTION - STARTING PROCEDURE INFRINGEMENT - OUT OF POSITION AT SAFETY CAR LINE"},
+        {"lap_number": 31, "category": "SafetyCar", "message": "VSC DEPLOYED"},
+        {"lap_number": 32, "category": "SafetyCar", "message": "VSC ENDING"},
+        {"lap_number": 46, "category": "SafetyCar", "message": "VSC DEPLOYED"},
+        {"lap_number": 46, "category": "SafetyCar", "message": "VSC ENDING"},
+        {"lap_number": 53, "category": "SafetyCar", "message": "VSC DEPLOYED"},
+        {"lap_number": 54, "category": "SafetyCar", "message": "VSC ENDING"},
+        {"lap_number": 55, "category": "Other", "message": "INCIDENT INVOLVING CAR 5 (BOR) NOTED - VSC INFRINGEMENT"},
+        {"lap_number": 67, "category": "Other", "message": "FIA STEWARDS: INCIDENT INVOLVING CAR 5 (BOR) UNDER INVESTIGATION - VSC INFRINGEMENT"},
+        {"lap_number": 68, "category": "Other", "message": "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 5 (BOR) - VSC INFRINGEMENT"},
+    ]
+    n_11291 = get_neutralized_laps(rc_11291)
+    for false_lap in (3, 10, 55, 67, 68):
+        assert false_lap not in n_11291, f"11291 false neutralization on L{false_lap}: {extract_neutralized_spans(rc_11291)}"
+    assert {31, 32, 46, 53, 54} <= n_11291
+
+
+def test_p2_9_corner_insights_missing_sector_boundaries_not_silent_equal_thirds():
+    """P2-9: Missing sector_boundaries_pct must mark sectors as unavailable/estimated, not silent 33/67 thirds."""
+    from src.analysis import compute_corner_minisector_insights
+
+    n = 100
+    tel = {
+        "reference_lap_id": "14:50",
+        "laps": [
+            {
+                "lap_id": "14:50",
+                "driver_code": "ALO",
+                "team_colour": "#229971",
+                "distance_pct": [float(i) for i in range(n)],
+                "elapsed_s": [float(i) * 0.9 for i in range(n)],
+                "speed": [250.0] * n,
+            },
+            {
+                "lap_id": "55:50",
+                "driver_code": "SAI",
+                "team_colour": "#da291c",
+                "distance_pct": [float(i) for i in range(n)],
+                "elapsed_s": [float(i) * 0.91 for i in range(n)],
+                "speed": [248.0] * n,
+            },
+        ],
+    }
+    res = compute_corner_minisector_insights(tel, num_minisectors=25, top_n=5)
+    assert res["sector_boundaries_estimated"] is True or res["segments"][0]["sector"] is None
+
+
+def test_p3_static_asset_cache_headers():
+    """P3: HTML, JS, and CSS must send Cache-Control: no-cache while /api/* stays cached."""
+    client = TestClient(create_app(StubOpenF1Client()))
+
+    for path in ("/", "/static/js/app.js", "/static/css/styles.css"):
+        res = client.get(path)
+        assert res.status_code == 200, f"{path} failed: {res.status_code}"
+        cc = res.headers.get("Cache-Control", "")
+        assert "no-cache" in cc, f"{path} missing no-cache header, got: {cc!r}"
+        assert "immutable" not in cc, f"{path} must not be immutable: {cc!r}"
+
+    api = client.get("/api/catalog?year=2023")
+    assert api.status_code == 200
+    assert api.headers.get("Cache-Control") == "public, s-maxage=3600, stale-while-revalidate=86400"
+
+    for misc in ("/favicon.ico", "/robots.txt", "/sitemap.xml"):
+        assert client.get(misc).status_code == 200
+
+
+
 
 
 

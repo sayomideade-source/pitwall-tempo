@@ -21,6 +21,8 @@ const els = queryAppElements();
 let analysisAbort = null;
 let topDriversAbort = null;
 let sessionLoadSeq = 0;
+let catalogLoadSeq = 0;
+let lastFailedRequest = null;
 let catalogInFlight = null;
 let sessionInFlight = null;
 let bootstrapStarted = false;
@@ -76,7 +78,11 @@ async function withTransientRetry(fn, { maxAttempts = 3, baseDelayMs = 750, sign
       if (attempt >= maxAttempts || !isTransientError(err) || signal?.aborted) {
         throw err;
       }
-      const delayMs = baseDelayMs * attempt;
+      const retryAfterMs = Number.isFinite(Number(err?.retryAfterS))
+        ? Math.min(10000, Math.max(250, Number(err.retryAfterS) * 1000))
+        : null;
+      const is429 = /\b429\b|rate\s*limit|too many requests/i.test(String(err?.message || ''));
+      const delayMs = retryAfterMs ?? Math.min(8000, baseDelayMs * (is429 ? attempt * 2 : attempt));
       if (onRetry) onRetry(attempt + 1, maxAttempts, delayMs, err);
       await sleepWithAbort(delayMs, signal);
     }
@@ -127,6 +133,7 @@ function applyViewMode(mode, { animatePill = true, scrollTop = false } = {}) {
     const on = b.dataset.view === mode || (isCombined && b.dataset.view === 'combined');
     b.classList.toggle('active', on);
     b.setAttribute('aria-selected', on ? 'true' : 'false');
+    b.setAttribute('tabindex', on ? '0' : '-1');
     if (on) activeTab = b;
   }
   const tablist = activeTab?.closest('.view-switcher');
@@ -529,8 +536,16 @@ function computeCornerInsightsFromTelemetry(telemetry, numMinisectors = 25, topN
     : (Array.isArray(telemetry?.sector_boundaries_pct) && telemetry.sector_boundaries_pct.length === 2
       ? telemetry.sector_boundaries_pct
       : null);
-  const b1 = rawBounds && Number(rawBounds[0]) > 0 && Number(rawBounds[0]) < Number(rawBounds[1]) ? Number(rawBounds[0]) : 33.34;
-  const b2 = rawBounds && Number(rawBounds[1]) > b1 && Number(rawBounds[1]) < 100 ? Number(rawBounds[1]) : 66.67;
+  const hasRealBounds = Boolean(
+    rawBounds
+    && Number.isFinite(Number(rawBounds[0]))
+    && Number.isFinite(Number(rawBounds[1]))
+    && Number(rawBounds[0]) > 0
+    && Number(rawBounds[0]) < Number(rawBounds[1])
+    && Number(rawBounds[1]) < 100
+  );
+  const b1 = hasRealBounds ? Number(rawBounds[0]) : null;
+  const b2 = hasRealBounds ? Number(rawBounds[1]) : null;
   const segments = [];
   for (let segIdx = 0; segIdx < nSeg; segIdx += 1) {
     const startI = Math.floor((segIdx * (nPts - 1)) / nSeg);
@@ -551,9 +566,11 @@ function computeCornerInsightsFromTelemetry(telemetry, numMinisectors = 25, topN
     const pctStart = Number(distPct[startI] ?? (segIdx * 100) / nSeg);
     const pctEnd = Number(distPct[endI] ?? ((segIdx + 1) * 100) / nSeg);
     const pctMid = 0.5 * (pctStart + pctEnd);
-    const sector = pctMid < b1 ? 1 : (pctMid < b2 ? 2 : 3);
+    const sector = hasRealBounds ? (pctMid < b1 ? 1 : (pctMid < b2 ? 2 : 3)) : null;
     const minisector = segIdx + 1;
-    const label = `Sector ${sector} · Minisector ${minisector} (${Math.round(pctStart)}%–${Math.round(pctEnd)}%)`;
+    const label = sector !== null
+      ? `Sector ${sector} · Minisector ${minisector} (${Math.round(pctStart)}%–${Math.round(pctEnd)}%)`
+      : `Minisector ${minisector} (${Math.round(pctStart)}%–${Math.round(pctEnd)}%) · Sector N/A`;
 
     const rSpd = refSpeed.slice(startI, endI + 1).map(Number).filter(Number.isFinite);
     const cSpd = cmpSpeed.slice(startI, endI + 1).map(Number).filter(Number.isFinite);
@@ -927,6 +944,7 @@ async function refreshAnalysis({ keepLoading = false } = {}) {
       },
     );
     showError('');
+    if (lastFailedRequest?.kind === 'analysis') lastFailedRequest = null;
     store.update({ analysis }, { syncUrl: true, notify: false });
     updateBanner();
     store.update({}, { syncUrl: false, notify: true });
@@ -937,6 +955,7 @@ async function refreshAnalysis({ keepLoading = false } = {}) {
   } catch (err) {
     setSkeletonLoading(skeletonTargets, false);
     if (err.name !== 'AbortError') {
+      lastFailedRequest = { kind: 'analysis', sessionKey, year: store.state.year };
       if (els.easySamplePill) { els.easySamplePill.textContent = 'Error'; els.easySamplePill.className = 'confidence-pill conf-low'; }
       if (els.readoutConfidencePill) { els.readoutConfidencePill.textContent = 'Error'; els.readoutConfidencePill.className = 'confidence-pill conf-low'; }
       setStatus('Error', false);
@@ -1059,12 +1078,32 @@ async function loadSession(sessionKey, { autoTel = false } = {}) {
     drawDrivers();
     const shouldAutoCompare = (!autoTel || !consistentLapIds.length) && active.length > 0;
     const ok = await refreshAnalysis({ keepLoading: Boolean((autoTel && consistentLapIds.length) || shouldAutoCompare) });
+    if (mySeq !== sessionLoadSeq) return;
     if (!ok) return;
-    if (autoTel && consistentLapIds.length) await telCtrl.refresh();
-    else if (shouldAutoCompare) await compareFastestLapsWithRetry({ scroll: false, switchView: false });
-    else telCtrl.render();
-    showError('');
+    let telFailed = false;
+    if (autoTel && consistentLapIds.length) {
+      await telCtrl.refresh();
+      telFailed = Boolean(els.errorBanner && !els.errorBanner.classList.contains('hidden') && els.errorBannerText?.textContent?.trim());
+    } else if (shouldAutoCompare) {
+      const telOk = await compareFastestLapsWithRetry({ scroll: false, switchView: false });
+      telFailed = !telOk && Boolean(els.errorBanner && !els.errorBanner.classList.contains('hidden') && els.errorBannerText?.textContent?.trim());
+    } else {
+      telCtrl.render();
+    }
+    if (mySeq !== sessionLoadSeq) return;
+    if (lastFailedRequest?.kind === 'session' && Number(lastFailedRequest.sessionKey) === targetKey) {
+      lastFailedRequest = null;
+    }
+    if (!telFailed) {
+      showError('');
+      if (!window.echarts) setStatus('Charts unavailable (CDN blocked)', false);
+    } else {
+      lastFailedRequest = { kind: 'analysis', sessionKey: targetKey, year: store.state.year };
+      setStatus('Error', false);
+    }
   } catch (err) {
+    if (mySeq !== sessionLoadSeq) return;
+    lastFailedRequest = { kind: 'session', sessionKey: targetKey, autoTel: Boolean(autoTel), year: store.state.year };
     drawDrivers({ loading: false });
     setStatus('Error', false);
     showError(`Failed to load session ${sessionKey}: ${err.message}`);
@@ -1083,29 +1122,45 @@ async function loadYearCatalog(year, { preserve = true, isSeasonSwitch = false, 
   if (!isSeasonSwitch && catalogInFlight && catalogInFlight.year === targetYear) {
     return catalogInFlight.promise;
   }
+  const myCatalogSeq = ++catalogLoadSeq;
+  if (isSeasonSwitch) {
+    sessionLoadSeq += 1;
+    analysisAbort?.abort();
+    topDriversAbort?.abort();
+    if (els.yearSelect) els.yearSelect.value = String(targetYear);
+  }
   const run = (async () => {
     const prevFound = findEventBySession(store.state.catalog?.events, store.state.sessionKey);
   const requestedSessionKey = store.state.sessionKey;
   const explicitSessionFromUrl = store.state.explicitSessionFromUrl;
-  setStatus(`Loading ${year} catalog…`, true);
+  setStatus(`Loading ${targetYear} catalog…`, true);
   showError('');
   if (isSeasonSwitch) {
     showNotice('');
-    analysisAbort?.abort();
     store.update({ driversRoster: [], analysis: null, telemetry: null, telemetryLapIds: [] }, { syncUrl: false, notify: false });
+    renderStrategy();
+    telCtrl?.clearComparison({ syncUrl: false });
+    renderEasyCornerInsights();
+    if (els.eventSelect) els.eventSelect.innerHTML = '<option value="">Loading events…</option>';
+    if (els.sessionSelect) els.sessionSelect.innerHTML = '<option value="">—</option>';
     drawDrivers({ loading: true });
-    if (els.banner) els.banner.textContent = `${year} Season • Loading…`;
+    if (els.banner) els.banner.textContent = `${targetYear} Season • Loading…`;
   }
   try {
     const catalog = await withTransientRetry(
-      () => fetchCatalog(year),
+      () => fetchCatalog(targetYear),
       {
         onRetry: (nextAttempt, maxAttempts) => {
-          setStatus(`Upstream busy — retrying ${year} catalog (${nextAttempt}/${maxAttempts})…`, true);
+          if (myCatalogSeq !== catalogLoadSeq) return;
+          setStatus(`Upstream busy — retrying ${targetYear} catalog (${nextAttempt}/${maxAttempts})…`, true);
           showError('');
         },
       },
     );
+    if (myCatalogSeq !== catalogLoadSeq) return;
+    if (lastFailedRequest?.kind === 'catalog' && Number(lastFailedRequest.year) === targetYear) {
+      lastFailedRequest = null;
+    }
     showError('');
     const events = catalog.events || [];
     let picked = preserve && requestedSessionKey ? findEventBySession(events, requestedSessionKey) : null;
@@ -1123,26 +1178,27 @@ async function loadYearCatalog(year, { preserve = true, isSeasonSwitch = false, 
           if (fallbackSess) {
             picked = { meetingKey: matchedEv.meeting_key, sessionKey: fallbackSess.session_key };
             const testingSuffix = isTestingSession(fallbackSess) ? ' (Pre-Season Testing)' : '';
-            showNotice(`${prevFound.session.session_name} was not held in ${year} ${matchedEv.country_name} — switched to ${fallbackSess.session_name}${testingSuffix}.`);
+            showNotice(`${prevFound.session.session_name} was not held in ${targetYear} ${matchedEv.country_name} — switched to ${fallbackSess.session_name}${testingSuffix}.`);
           }
         }
       }
       if (!picked) {
         picked = pickDefaultSession(events);
         const fb = findEventBySession(events, picked?.sessionKey);
-        showNotice(`${prevFound.event.country_name} GP is not available in ${year} — switched to ${fb?.event?.country_name || 'default'} (${fb?.session?.session_name || 'Race'}).`);
+        showNotice(`${prevFound.event.country_name} GP is not available in ${targetYear} — switched to ${fb?.event?.country_name || 'default'} (${fb?.session?.session_name || 'Race'}).`);
       }
     } else {
       picked = pickDefaultSession(events);
       if (explicitSessionFromUrl && requestedSessionKey && !isSeasonSwitch) {
         const fb = findEventBySession(events, picked?.sessionKey);
-        appendNotice(`Session #${requestedSessionKey} was not found in ${year} — fell back to ${fb?.event?.country_name || 'default'} (${fb?.session?.session_name || 'Race'}).`);
+        appendNotice(`Session #${requestedSessionKey} was not found in ${targetYear} — fell back to ${fb?.event?.country_name || 'default'} (${fb?.session?.session_name || 'Race'}).`);
       }
     }
 
     const changed = Number(picked?.sessionKey) !== Number(requestedSessionKey);
+    if (els.yearSelect) els.yearSelect.value = String(targetYear);
     store.update({
-      year: Number(year), catalog,
+      year: targetYear, catalog,
       meetingKey: picked?.meetingKey ?? null, sessionKey: picked?.sessionKey ?? null,
       explicitSessionFromUrl: false,
       ...(changed ? { driversRoster: [], analysis: null, telemetryLapIds: [], telemetry: null } : {}),
@@ -1154,9 +1210,17 @@ async function loadYearCatalog(year, { preserve = true, isSeasonSwitch = false, 
       setStatus('No sessions', false);
     }
   } catch (err) {
+    if (myCatalogSeq !== catalogLoadSeq) return;
+    lastFailedRequest = {
+      kind: 'catalog',
+      year: targetYear,
+      preserve: Boolean(preserve),
+      isSeasonSwitch: Boolean(isSeasonSwitch),
+      historyMode,
+    };
     drawDrivers({ loading: false });
     setStatus('Error', false);
-    showError(`Failed to load ${year} season catalog: ${err.message}`);
+    showError(`Failed to load ${targetYear} season catalog: ${err.message}`);
   }
   })();
   catalogInFlight = { year: targetYear, promise: run };
@@ -1168,13 +1232,31 @@ async function loadYearCatalog(year, { preserve = true, isSeasonSwitch = false, 
 }
 
 function bindEvents() {
-  for (const b of els.viewTabs) {
+  els.viewTabs.forEach((b, idx) => {
     b.addEventListener('click', () => { store.update({ viewMode: b.dataset.view }, { historyMode: 'push' }); applyViewMode(b.dataset.view, { scrollTop: true }); });
+    b.addEventListener('keydown', (e) => {
+      const n = els.viewTabs.length;
+      if (!n) return;
+      let nextIdx = -1;
+      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % n;
+      else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + n) % n;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = n - 1;
+      if (nextIdx >= 0) {
+        e.preventDefault();
+        const targetTab = els.viewTabs[nextIdx];
+        if (targetTab) {
+          store.update({ viewMode: targetTab.dataset.view }, { historyMode: 'push' });
+          applyViewMode(targetTab.dataset.view, { scrollTop: true });
+          targetTab.focus();
+        }
+      }
+    });
     if (b.dataset.view === 'sim') {
       b.addEventListener('mouseenter', () => simCtrl?.prefetchActive());
       b.addEventListener('focus', () => simCtrl?.prefetchActive());
     }
-  }
+  });
   els.themeToggle?.addEventListener('click', () => { const n = store.state.theme === 'dark' ? 'light' : 'dark'; store.update({ theme: n }, { syncUrl: false }); applyTheme(n); });
   els.shareLinkBtn?.addEventListener('click', () => copyShareLink(showToast));
   els.exportCsvBtn?.addEventListener('click', () => exportCleanedCsv(showToast));
@@ -1332,7 +1414,22 @@ function bindEvents() {
       ? `${svgGear}Session, Drivers &amp; Cleaning Controls`
       : `${svgGear}Hide Session, Drivers &amp; Cleaning Controls`;
   });
-  els.retryLoadBtn?.addEventListener('click', () => loadYearCatalog(store.state.year, { preserve: true }));
+  els.retryLoadBtn?.addEventListener('click', () => {
+    const req = lastFailedRequest;
+    if (req?.kind === 'catalog') {
+      loadYearCatalog(req.year, {
+        preserve: req.preserve,
+        isSeasonSwitch: req.isSeasonSwitch,
+        historyMode: req.historyMode,
+      });
+    } else if (req?.kind === 'session') {
+      loadSession(req.sessionKey, { autoTel: req.autoTel });
+    } else if (req?.kind === 'analysis') {
+      syncAnalysisAndTelemetry({ autoCompare: !store.state.telemetryLapIds.length });
+    } else {
+      loadYearCatalog(store.state.year, { preserve: true });
+    }
+  });
 
   document.getElementById('deg-studio-details')?.addEventListener('toggle', () => {
     window.requestAnimationFrame(() => strategyCharts.resize());
@@ -1414,7 +1511,10 @@ async function bootstrap() {
   if (store.state.urlWarnings?.length) {
     appendNotice(store.state.urlWarnings.join(' '));
   }
-  const idlePrefetch = () => simCtrl?.prefetchActive();
+  const idlePrefetch = () => {
+    // Only prefetch Sim replay data automatically when Sim view is active.
+    if (store.state.viewMode === 'sim') simCtrl?.prefetchActive();
+  };
   if (typeof window.requestIdleCallback === 'function') {
     window.requestIdleCallback(idlePrefetch, { timeout: 2500 });
   } else {

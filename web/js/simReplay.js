@@ -235,21 +235,57 @@ export function computeRaceClockOffsets(analysis, driverNums, lap, lapTimeline =
 
   const allLaps = Array.isArray(analysis?.laps) ? analysis.laps : [];
   if (allLaps.length > 0) {
+    // 1. Prefer exact lap-start timestamp separation at `lap` when both drivers have valid `date_start`.
+    //    This stays accurate even when an interior lap row or duration is missing (e.g. Qatar 11428 BOR/ALB L40).
+    const startMs = [NaN, NaN];
+    for (let i = 0; i < 2; i += 1) {
+      const num = Number(driverNums[i]);
+      const lapRow = allLaps.find(
+        (l) => Number(l.driver_number) === num && Number(l.lap_number) === Number(lap),
+      );
+      if (lapRow?.date_start) {
+        const parsed = Date.parse(String(lapRow.date_start));
+        if (Number.isFinite(parsed)) startMs[i] = parsed;
+      }
+    }
+    if (Number.isFinite(startMs[0]) && Number.isFinite(startMs[1])) {
+      const maxMs = Math.max(startMs[0], startMs[1]);
+      const leaderIndex = startMs[0] <= startMs[1] ? 0 : 1;
+      const trailerIndex = 1 - leaderIndex;
+      const rawGapSec = Math.abs(startMs[0] - startMs[1]) / 1000;
+      return {
+        offsets: [(maxMs - startMs[0]) / 1000, (maxMs - startMs[1]) / 1000],
+        rawGapSec,
+        leaderIndex,
+        trailerIndex,
+        direction: leaderIndex === 0 ? 'driver0_ahead' : 'driver1_ahead',
+        reference: 'lap_start_timestamp',
+        supported: true,
+        source: 'date_start',
+      };
+    }
+
+    // 2. Fallback to cumulative lap_duration sum ONLY when EVERY lap 1..lap-1 is present and positive.
     const cumTimes = [0, 0];
     let ok = true;
     for (let i = 0; i < 2; i += 1) {
       const num = Number(driverNums[i]);
-      const prevLaps = allLaps.filter(
-        (l) => Number(l.driver_number) === num && Number(l.lap_number) >= 1 && Number(l.lap_number) < lap,
-      );
-      if (prevLaps.length === 0) {
+      const byLap = new Map();
+      for (const l of allLaps) {
+        if (Number(l.driver_number) === num) {
+          const ln = Number(l.lap_number);
+          if (Number.isInteger(ln) && ln >= 1 && ln < lap) byLap.set(ln, l);
+        }
+      }
+      if (byLap.size !== lap - 1) {
         ok = false;
         break;
       }
       let sum = 0;
-      for (const l of prevLaps) {
-        const dur = Number(l.lap_duration);
-        if (!Number.isFinite(dur) || dur <= 0) {
+      for (let ln = 1; ln < lap; ln += 1) {
+        const row = byLap.get(ln);
+        const dur = Number(row?.lap_duration);
+        if (!row || !Number.isFinite(dur) || dur <= 0) {
           ok = false;
           break;
         }
@@ -264,34 +300,50 @@ export function computeRaceClockOffsets(analysis, driverNums, lap, lapTimeline =
         offsets: [Math.max(0, maxCum - cumTimes[0]), Math.max(0, maxCum - cumTimes[1])],
         rawGapSec: Math.abs(cumTimes[0] - cumTimes[1]),
         supported: true,
+        source: 'cumulative',
       };
     }
   }
 
-  // Fallback to lap-index timeline if analysis.laps is unavailable/incomplete
+  // Fallback to lap-index timeline ONLY when every lap 1..lap-1 is present and valid for both drivers.
   if (lapTimeline?.entries?.length) {
     const cumTimes = [0, 0];
+    let seenCount = 0;
     for (const entry of lapTimeline.entries) {
       if (entry.lap >= lap) break;
+      seenCount += 1;
       for (let i = 0; i < 2; i += 1) {
         const num = Number(driverNums[i]);
         const drv = entry.drivers?.find((d) => Number(d.number) === num);
         const lt = Number(drv?.lap_time);
         if (!drv || drv.missing || !Number.isFinite(lt) || lt <= 0) {
-          return { offsets: [0, 0], rawGapSec: 0, supported: false };
+          return {
+            offsets: [0, 0],
+            rawGapSec: 0,
+            supported: false,
+            reason: `missing lap ${entry.lap} timing`,
+          };
         }
         cumTimes[i] += lt;
       }
     }
-    const maxCum = Math.max(cumTimes[0], cumTimes[1]);
-    return {
-      offsets: [Math.max(0, maxCum - cumTimes[0]), Math.max(0, maxCum - cumTimes[1])],
-      rawGapSec: Math.abs(cumTimes[0] - cumTimes[1]),
-      supported: true,
-    };
+    if (seenCount === lap - 1) {
+      const maxCum = Math.max(cumTimes[0], cumTimes[1]);
+      return {
+        offsets: [Math.max(0, maxCum - cumTimes[0]), Math.max(0, maxCum - cumTimes[1])],
+        rawGapSec: Math.abs(cumTimes[0] - cumTimes[1]),
+        supported: true,
+        source: 'timeline',
+      };
+    }
   }
 
-  return { offsets: [0, 0], rawGapSec: 0, supported: false };
+  return {
+    offsets: [0, 0],
+    rawGapSec: 0,
+    supported: false,
+    reason: 'incomplete lap history',
+  };
 }
 
 const _distCache = new WeakMap();
