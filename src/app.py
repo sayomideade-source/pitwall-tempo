@@ -1195,13 +1195,9 @@ def create_app(
             is_race=is_race,
             deleted_laps_by_driver=deleted_by_drv,
         )
-        valid_lap_nums = df_all["lap_number"].dropna()
         timed_mask = df_all["lap_duration"].notna() & (pd.to_numeric(df_all["lap_duration"], errors="coerce") > 0)
         timed_lap_nums = df_all.loc[timed_mask, "lap_number"].dropna()
-        if not timed_lap_nums.empty:
-            comparison_total_laps = int(timed_lap_nums.max())
-        else:
-            comparison_total_laps = int(valid_lap_nums.max()) if not valid_lap_nums.empty else 0
+        comparison_total_laps = int(timed_lap_nums.max()) if not timed_lap_nums.empty else 0
         session_distance = _resolve_session_distance(api_client, session_key, is_race)
         lap_totals = resolve_lap_totals(
             is_race=is_race,
@@ -1610,7 +1606,7 @@ def create_app(
             roster_by_num=roster_by_num,
             stints_by_drv=stints_by_drv,
             race_control=race_control,
-            total_laps=int(comparison_total_laps),
+            total_laps=int(lap_totals["total_laps"]),
             laps_by_drv=laps_by_drv,
             pit_by_drv=pit_by_drv,
         )
@@ -1672,10 +1668,6 @@ def create_app(
             ]
             if timed_laps:
                 comparison_total_laps = max(comparison_total_laps, max(timed_laps))
-            else:
-                all_laps = [int(row["lap_number"]) for row in drv_laps if row.get("lap_number") is not None]
-                if all_laps:
-                    comparison_total_laps = max(comparison_total_laps, max(all_laps))
 
             lap_entry = next(
                 (

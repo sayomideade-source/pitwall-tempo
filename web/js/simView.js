@@ -294,24 +294,129 @@ function createTrailRibbon(THREE, hexColor) {
 function buildRibbonGeometry(THREE, points, tangents, halfWidth, yOffset, centerShift = 0) {
   const n = points.length;
   const positions = new Float32Array((n + 1) * 2 * 3);
+  const normals = new Float32Array((n + 1) * 2 * 3);
   const indices = [];
+
+  const nxArr = new Float64Array(n);
+  const nzArr = new Float64Array(n);
+  for (let i = 0; i < n; i += 1) {
+    const t = tangents[i];
+    const len = Math.hypot(t.x, t.z) || 1;
+    nxArr[i] = -t.z / len;
+    nzArr[i] = t.x / len;
+  }
+
+  // Per-vertex signed lateral offsets from centerline: left (offL) <= right (offR)
+  const offL = new Float64Array(n);
+  const offR = new Float64Array(n);
+  const targetL = centerShift - halfWidth;
+  const targetR = centerShift + halfWidth;
+  for (let i = 0; i < n; i += 1) {
+    offL[i] = targetL;
+    offR[i] = targetR;
+  }
+
+  // Iterative curvature-safe offset clamping: prevents inner-edge foldover,
+  // crossed quads, and inverted triangles when corner radius < |offset|.
+  const clampEdge = (offArr, passes = 10) => {
+    for (let pass = 0; pass < passes; pass += 1) {
+      let changed = false;
+      for (let i = 0; i < n; i += 1) {
+        const j = (i + 1) % n;
+        const p0 = points[i];
+        const p1 = points[j];
+        const dx = p1.x - p0.x;
+        const dz = p1.z - p0.z;
+        const ds = Math.hypot(dx, dz);
+        if (ds < 1e-6) continue;
+        const ux = dx / ds;
+        const uz = dz / ds;
+
+        const q0x = p0.x + nxArr[i] * offArr[i];
+        const q0z = p0.z + nzArr[i] * offArr[i];
+        const q1x = p1.x + nxArr[j] * offArr[j];
+        const q1z = p1.z + nzArr[j] * offArr[j];
+        const proj = (q1x - q0x) * ux + (q1z - q0z) * uz;
+        const minProj = ds * 0.15;
+        if (proj < minProj) {
+          // Pull both endpoints toward centerline proportionally to clear the fold
+          const scale = Math.max(0.0, (ds - minProj) / Math.max(1e-6, ds - proj)) * 0.9;
+          const nextI = offArr[i] * scale;
+          const nextJ = offArr[j] * scale;
+          if (Math.abs(nextI - offArr[i]) > 1e-4 || Math.abs(nextJ - offArr[j]) > 1e-4) {
+            offArr[i] = nextI;
+            offArr[j] = nextJ;
+            changed = true;
+          }
+        }
+      }
+      if (!changed) break;
+    }
+  };
+
+  // Compute safe non-folding offsets, smooth dips for clean visual transitions,
+  // then re-clamp strictly so smoothing never re-introduces a foldover.
+  clampEdge(offL, 8);
+  clampEdge(offR, 8);
+  const smooth = (offArr) => {
+    const tmp = new Float64Array(n);
+    for (let s = 0; s < 2; s += 1) {
+      for (let i = 0; i < n; i += 1) {
+        const iP = (i - 1 + n) % n;
+        const iN = (i + 1) % n;
+        tmp[i] = 0.25 * offArr[iP] + 0.5 * offArr[i] + 0.25 * offArr[iN];
+      }
+      offArr.set(tmp);
+    }
+  };
+  smooth(offL);
+  smooth(offR);
+
+  // Preserve positive ribbon width by expanding toward the centerline (away from clamped edge)
+  const minW = Math.min(halfWidth * 0.4, 0.2);
+  for (let i = 0; i < n; i += 1) {
+    if (offR[i] - offL[i] < minW) {
+      if (Math.abs(offR[i]) >= Math.abs(offL[i])) {
+        offL[i] = offR[i] - minW;
+      } else {
+        offR[i] = offL[i] + minW;
+      }
+    }
+  }
+
+  // Final strict pass guarantees zero crossed quads and zero flipped triangles
+  clampEdge(offL, 12);
+  clampEdge(offR, 12);
+  // Guarantee left <= right everywhere without pushing past clamped limits
+  for (let i = 0; i < n; i += 1) {
+    if (offL[i] > offR[i]) {
+      const mid = 0.5 * (offL[i] + offR[i]);
+      offL[i] = mid;
+      offR[i] = mid;
+    }
+  }
 
   for (let i = 0; i <= n; i += 1) {
     const idx = i % n;
     const p = points[idx];
-    const t = tangents[idx];
-    const nx = -t.z;
-    const nz = t.x;
-    const cx = p.x + nx * centerShift;
-    const cz = p.z + nz * centerShift;
+    const nx = nxArr[idx];
+    const nz = nzArr[idx];
 
     const base = i * 6;
-    positions[base] = cx - nx * halfWidth;
+    positions[base] = p.x + nx * offL[idx];
     positions[base + 1] = yOffset;
-    positions[base + 2] = cz - nz * halfWidth;
-    positions[base + 3] = cx + nx * halfWidth;
+    positions[base + 2] = p.z + nz * offL[idx];
+    positions[base + 3] = p.x + nx * offR[idx];
     positions[base + 4] = yOffset;
-    positions[base + 5] = cz + nz * halfWidth;
+    positions[base + 5] = p.z + nz * offR[idx];
+
+    // Flat horizontal track ribbons always face straight up (+Y) to avoid inverted Lambert shading
+    normals[base] = 0;
+    normals[base + 1] = 1;
+    normals[base + 2] = 0;
+    normals[base + 3] = 0;
+    normals[base + 4] = 1;
+    normals[base + 5] = 0;
 
     if (i < n) {
       const a = i * 2;
@@ -324,8 +429,8 @@ function buildRibbonGeometry(THREE, points, tangents, halfWidth, yOffset, center
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   geo.setIndex(indices);
-  geo.computeVertexNormals();
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
   return geo;
@@ -377,10 +482,10 @@ function buildKerbGeometry(THREE, points, tangents, halfWidth) {
       const bnz = nz0 + (nz1 - nz0) * f1;
 
       posList.push(
-        ax + anx * innerOff, 0.03, az + anz * innerOff,
-        ax + anx * outerOff, 0.03, az + anz * outerOff,
-        bx + bnx * innerOff, 0.03, bz + bnz * innerOff,
-        bx + bnx * outerOff, 0.03, bz + bnz * outerOff,
+        ax + anx * innerOff, 0.08, az + anz * innerOff,
+        ax + anx * outerOff, 0.08, az + anz * outerOff,
+        bx + bnx * innerOff, 0.08, bz + bnz * innerOff,
+        bx + bnx * outerOff, 0.08, bz + bnz * outerOff,
       );
 
       const isRed = (i * subStripes + s) % 2 === 0;
@@ -420,7 +525,7 @@ function buildStartFinishMesh(THREE, p0, t0, halfWidth) {
       const w0 = -halfWidth + (c / cols) * (halfWidth * 2);
       const w1 = -halfWidth + ((c + 1) / cols) * (halfWidth * 2);
       for (const [w, f] of [[w0, z0], [w1, z0], [w0, z1], [w1, z1]]) {
-        posList.push(p0.x + nx * w + t0.x * f, 0.035, p0.z + nz * w + t0.z * f);
+        posList.push(p0.x + nx * w + t0.x * f, 0.09, p0.z + nz * w + t0.z * f);
       }
       const val = (r + c) % 2 === 0 ? 0.96 : 0.08;
       for (let k = 0; k < 4; k += 1) colList.push(val, val, val);
@@ -2668,7 +2773,7 @@ export class SimViewController {
     while (rawPts.length > 20) {
       const last = rawPts[rawPts.length - 1];
       const dist = last.distanceTo(rawPts[0]);
-      if (dist > 15.0) break;
+      if (dist > 120.0) break;
       const toStart = rawPts[0].clone().sub(last).normalize();
       if (dist < 6.0 || (d01 && toStart.dot(d01) < 0.35)) rawPts.pop();
       else break;
@@ -2687,15 +2792,15 @@ export class SimViewController {
     }
 
     // Runoff context apron
-    const runoffGeo = buildRibbonGeometry(THREE, sampledPts, sampledTangents, RUNOFF_HALF_W, -0.04);
+    const runoffGeo = buildRibbonGeometry(THREE, sampledPts, sampledTangents, RUNOFF_HALF_W, -0.10);
     const runoffMesh = new THREE.Mesh(
       runoffGeo,
       new THREE.MeshLambertMaterial({
         color: 0x124642,
-        side: THREE.DoubleSide,
+        side: THREE.FrontSide,
         polygonOffset: true,
-        polygonOffsetFactor: 1,
-        polygonOffsetUnits: 1,
+        polygonOffsetFactor: 2,
+        polygonOffsetUnits: 2,
       }),
     );
     runoffMesh.frustumCulled = false;
@@ -2707,7 +2812,7 @@ export class SimViewController {
       asphaltGeo,
       new THREE.MeshLambertMaterial({
         color: 0x2c2f36,
-        side: THREE.DoubleSide,
+        side: THREE.FrontSide,
         polygonOffset: true,
         polygonOffsetFactor: -1,
         polygonOffsetUnits: -1,
@@ -2717,13 +2822,19 @@ export class SimViewController {
     this._trackGroup.add(asphaltMesh);
 
     // Crisp white edge lines
-    const edgeMat = new THREE.MeshBasicMaterial({ color: 0xe5e7eb, side: THREE.DoubleSide });
+    const edgeMat = new THREE.MeshBasicMaterial({
+      color: 0xe5e7eb,
+      side: THREE.FrontSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
     const leftEdge = new THREE.Mesh(
-      buildRibbonGeometry(THREE, sampledPts, sampledTangents, 0.16, 0.02, -(TRACK_HALF_W - 0.32)),
+      buildRibbonGeometry(THREE, sampledPts, sampledTangents, 0.16, 0.06, -(TRACK_HALF_W - 0.32)),
       edgeMat,
     );
     const rightEdge = new THREE.Mesh(
-      buildRibbonGeometry(THREE, sampledPts, sampledTangents, 0.16, 0.02, TRACK_HALF_W - 0.32),
+      buildRibbonGeometry(THREE, sampledPts, sampledTangents, 0.16, 0.06, TRACK_HALF_W - 0.32),
       edgeMat,
     );
     leftEdge.frustumCulled = false;
@@ -2734,15 +2845,27 @@ export class SimViewController {
     // Red/white kerbs (corners only)
     const kerbMesh = new THREE.Mesh(
       buildKerbGeometry(THREE, sampledPts, sampledTangents, TRACK_HALF_W),
-      new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }),
+      new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      }),
     );
     kerbMesh.frustumCulled = false;
     this._trackGroup.add(kerbMesh);
 
     // Procedural barrier strips along both edges of runoff corridor
-    const barrierMat = new THREE.MeshBasicMaterial({ color: 0xcbd5e1, side: THREE.DoubleSide });
+    const barrierMat = new THREE.MeshBasicMaterial({
+      color: 0xcbd5e1,
+      side: THREE.FrontSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
     for (const side of [-1, 1]) {
-      const bGeo = buildRibbonGeometry(THREE, sampledPts, sampledTangents, 0.24, 0.08, side * (RUNOFF_HALF_W + 0.35));
+      const bGeo = buildRibbonGeometry(THREE, sampledPts, sampledTangents, 0.24, 0.14, side * (RUNOFF_HALF_W + 0.35));
       const bMesh = new THREE.Mesh(bGeo, barrierMat);
       bMesh.frustumCulled = false;
       this._trackGroup.add(bMesh);

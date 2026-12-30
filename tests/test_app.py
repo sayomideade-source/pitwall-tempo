@@ -1940,6 +1940,125 @@ def test_p3_static_asset_cache_headers():
         assert client.get(misc).status_code == 200
 
 
+def test_d1_untimed_pair_endpoints_agree_zero_laps():
+    """D1: When selected drivers have zero positive-duration timed laps, /analysis, /lap-index, and /lap-replay agree on 0."""
+
+    class UntimedPractice11413Stub(StubOpenF1Client):
+        def get_session_by_key(self, session_key: int):
+            return {"session_key": session_key, "session_type": "Practice", "session_name": "Practice 1"}
+
+        def get_drivers(self, session_key: int):
+            return [
+                {"driver_number": 51, "name_acronym": "CAM", "full_name": "Cam Driver", "team_name": "Team A", "team_colour": "3671C6"},
+                {"driver_number": 1, "name_acronym": "VER", "full_name": "Max Verstappen", "team_name": "Red Bull", "team_colour": "3671C6"},
+                {"driver_number": 34, "name_acronym": "DRV", "full_name": "Untimed One", "team_name": "Team B", "team_colour": "FF8000"},
+                {"driver_number": 11, "name_acronym": "PER", "full_name": "Untimed Two", "team_name": "Team B", "team_colour": "FF8000"},
+            ]
+
+        def get_race_control(self, session_key: int):
+            return []
+
+        def get_stints(self, session_key: int, driver_number: int):
+            return [{"stint_number": 1, "lap_start": 1, "lap_end": 2, "compound": "SOFT", "tyre_age_at_start": 0}]
+
+        def get_laps(self, session_key: int, driver_number: int):
+            t0 = "2026-10-23T17:30:00+00:00"
+            if driver_number in (34, 11):
+                return [
+                    {"lap_number": 1, "date_start": t0, "lap_duration": None, "is_pit_out_lap": True},
+                    {"lap_number": 2, "date_start": t0, "lap_duration": 0.0, "is_pit_out_lap": False},
+                ]
+            if driver_number == 51:
+                return [
+                    {"lap_number": 1, "date_start": t0, "lap_duration": None, "is_pit_out_lap": True},
+                    {"lap_number": 2, "date_start": t0, "lap_duration": 1867.424, "is_pit_out_lap": False},
+                ]
+            return [
+                {"lap_number": 1, "date_start": t0, "lap_duration": None, "is_pit_out_lap": True},
+            ]
+
+    client = TestClient(create_app(UntimedPractice11413Stub()))
+
+    an_untimed = client.get("/api/sessions/11413/analysis?drivers=34,11")
+    idx_untimed = client.get("/api/sessions/11413/lap-index?drivers=34,11")
+    rep_untimed = client.get("/api/sessions/11413/lap-replay?drivers=34,11&lap=1")
+    assert an_untimed.status_code == 200
+    assert idx_untimed.status_code == 200
+    assert rep_untimed.status_code == 200
+    assert idx_untimed.json()["total_laps"] == 0
+    assert idx_untimed.json()["laps"] == []
+    assert an_untimed.json()["total_laps"] == 0
+    assert an_untimed.json()["comparison_total_laps"] == 0
+    assert rep_untimed.json()["total_laps"] == 0
+    assert rep_untimed.json()["comparison_total_laps"] == 0
+
+    # Neighbouring default pair [51, 1] stays at total_laps=2
+    an_default = client.get("/api/sessions/11413/analysis?drivers=51,1")
+    idx_default = client.get("/api/sessions/11413/lap-index?drivers=51,1")
+    assert an_default.status_code == 200
+    assert idx_default.status_code == 200
+    assert an_default.json()["total_laps"] == 2
+    assert an_default.json()["comparison_total_laps"] == 2
+    assert idx_default.json()["total_laps"] == 2
+    assert idx_default.json()["comparison_total_laps"] == 2
+
+
+def test_replay_events_use_session_total_laps_for_early_retirement():
+    """Replay events in /lap-index must use session total_laps so SC/VSC/flag events past comparison_total_laps are retained."""
+
+    class EarlyRetireRaceStub(StubOpenF1Client):
+        def get_session_by_key(self, session_key: int):
+            return {"session_key": session_key, "session_type": "Race", "session_name": "Race"}
+
+        def get_session_total_laps(self, session_key: int):
+            return 57
+
+        def get_drivers(self, session_key: int):
+            return [
+                {"driver_number": 10, "name_acronym": "GAS", "full_name": "Pierre Gasly", "team_name": "Alpine", "team_colour": "0093CC"},
+                {"driver_number": 31, "name_acronym": "OCO", "full_name": "Esteban Ocon", "team_name": "Alpine", "team_colour": "0093CC"},
+                {"driver_number": 1, "name_acronym": "VER", "full_name": "Max Verstappen", "team_name": "Red Bull", "team_colour": "3671C6"},
+            ]
+
+        def get_race_control(self, session_key: int):
+            return [
+                {"lap_number": 5, "category": "SafetyCar", "message": "VIRTUAL SAFETY CAR DEPLOYED"},
+                {"lap_number": 6, "category": "SafetyCar", "message": "VIRTUAL SAFETY CAR ENDING"},
+                {"lap_number": 35, "category": "SafetyCar", "message": "SAFETY CAR DEPLOYED"},
+                {"lap_number": 39, "category": "SafetyCar", "message": "SAFETY CAR IN THIS LAP"},
+            ]
+
+        def get_stints(self, session_key: int, driver_number: int):
+            end = 57 if driver_number == 1 else 10
+            return [{"stint_number": 1, "lap_start": 1, "lap_end": end, "compound": "MEDIUM", "tyre_age_at_start": 0}]
+
+        def get_laps(self, session_key: int, driver_number: int):
+            n_laps = 57 if driver_number == 1 else 10
+            t0 = datetime(2023, 3, 5, 15, 0, 0, tzinfo=timezone.utc)
+            return [
+                {
+                    "lap_number": i,
+                    "date_start": (t0 + timedelta(seconds=i * 95)).isoformat(),
+                    "lap_duration": 95.0,
+                    "is_pit_out_lap": False,
+                }
+                for i in range(1, n_laps + 1)
+            ]
+
+    client = TestClient(create_app(EarlyRetireRaceStub()))
+    res = client.get("/api/sessions/9999/lap-index?drivers=10,31")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["comparison_total_laps"] == 10
+    assert body["total_laps"] == 57
+    events = body["events"]
+    assert any(
+        ev.get("type") == "sc" and int(ev.get("lap") or 0) == 35
+        for ev in events
+    ), f"Expected SC event on lap 35 to be retained beyond comparison_total_laps=10; got {events}"
+
+
+
 
 
 
