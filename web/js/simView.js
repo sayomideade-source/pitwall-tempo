@@ -14,6 +14,8 @@ import {
   computeRaceClockOffsets,
   computeDistanceGapSec,
   formatSimGapLabel,
+  gridCorrectionBlendWeight,
+  resolveStandingGridStartCorrection,
   sampleDriverAtTime,
 } from './simReplay.js';
 
@@ -3158,6 +3160,19 @@ export class SimViewController {
     alphaAttr.needsUpdate = true;
   }
 
+  _getStandingGridCorrection(d1, d2) {
+    if (!this._session || this.syncMode !== 'race' || this.replayMode !== 'lap') return null;
+    if (this._isNonRaceSession() || this._session.lap !== 1) return null;
+    const f = this._session.flags || {};
+    const corr = resolveStandingGridStartCorrection(d1, d2, {
+      isRace: true,
+      lap: 1,
+      isRollingOrSc: Boolean(f.safety_car || f.vsc),
+      isPitLane: Boolean(f.pit),
+    });
+    return corr.applied ? corr : null;
+  }
+
   _updateReadouts(d1, d2, s1, s2, t1, t2, maxTime) {
     if (this.lapReadout) {
       const { displayTotal, labelKind } = this._getDisplayTotalLaps();
@@ -3185,9 +3200,15 @@ export class SimViewController {
 
     // Spatial separation fallback ONLY in Race Clock mode (e.g. Lap 1 standing start grid slots).
     // In Ghost Start mode, cars launch side-by-side at t=0 so GAP must start at +0.000s.
+    const gridCorr = this._getStandingGridCorrection(d1, d2);
+    const gridW = gridCorr ? gridCorrectionBlendWeight(clampedElapsed, gridCorr.blendWindowSec) : 0;
     if (this.syncMode === 'race' && !this._isNonRaceSession() && !rc.isLapped && gapVal !== null && gapVal < 0.01 && s1 && s2 && this._worldTransform) {
-      const w1 = this._toWorld(s1.x, s1.y);
-      const w2 = this._toWorld(s2.x, s2.y);
+      const s1x = gridCorr && gridCorr.trailerIndex === 0 ? s1.x + gridCorr.correctionRaw.x * gridW : s1.x;
+      const s1y = gridCorr && gridCorr.trailerIndex === 0 ? s1.y + gridCorr.correctionRaw.y * gridW : s1.y;
+      const s2x = gridCorr && gridCorr.trailerIndex === 1 ? s2.x + gridCorr.correctionRaw.x * gridW : s2.x;
+      const s2y = gridCorr && gridCorr.trailerIndex === 1 ? s2.y + gridCorr.correctionRaw.y * gridW : s2.y;
+      const w1 = this._toWorld(s1x, s1y);
+      const w2 = this._toWorld(s2x, s2y);
       const spatialDist = Math.hypot(w1.x - w2.x, w1.z - w2.z);
       if (spatialDist > 2.5) {
         const avgLap = Math.max(40, ((d1.lapTime || 90) + (d2.lapTime || 90)) / 2);
@@ -3196,7 +3217,7 @@ export class SimViewController {
       }
     }
 
-    const leaderDrv = rc.leaderIndex === 1 ? d2 : d1;
+    const leaderDrv = gridCorr ? (gridCorr.leaderIndex === 1 ? d2 : d1) : (rc.leaderIndex === 1 ? d2 : d1);
     const gapText = formatSimGapLabel({
       gapVal,
       isLapped: Boolean(rc.isLapped && this.syncMode === 'race' && this.replayMode === 'lap'),
@@ -3378,17 +3399,50 @@ export class SimViewController {
     this._rebuildCarsAndTrailsIfNeeded(d1, d2);
 
     const THREE = window.THREE;
+    const gridCorr = this._getStandingGridCorrection(d1, d2);
+    const gridW = gridCorr ? gridCorrectionBlendWeight(clampedElapsed, gridCorr.blendWindowSec) : 0;
     const rawPoses = [
-      { drv: d1, samp: s1, t: t1 },
-      { drv: d2, samp: s2, t: t2 },
-    ].map(({ drv, samp, t }) => {
+      { drv: d1, samp: s1, t: t1, idx: 0 },
+      { drv: d2, samp: s2, t: t2, idx: 1 },
+    ].map(({ drv, samp, t, idx }) => {
       if (!samp) return null;
-      const w = this._toWorld(samp.x, samp.y);
+      const sx = gridCorr && gridCorr.trailerIndex === idx ? samp.x + gridCorr.correctionRaw.x * gridW : samp.x;
+      const sy = gridCorr && gridCorr.trailerIndex === idx ? samp.y + gridCorr.correctionRaw.y * gridW : samp.y;
+      const w = this._toWorld(sx, sy);
+      const wBase = this._toWorld(samp.x, samp.y);
       const sPrev = sampleDriverAtTime(drv.samples, Math.max(0, t - 0.35));
       const sNext = sampleDriverAtTime(drv.samples, Math.min(drv.maxT, t + 0.35));
-      const wP = sPrev ? this._toWorld(sPrev.x, sPrev.y) : w;
-      const wN = sNext ? this._toWorld(sNext.x, sNext.y) : w;
+      const wP = sPrev ? this._toWorld(sPrev.x, sPrev.y) : wBase;
+      const wN = sNext ? this._toWorld(sNext.x, sNext.y) : wBase;
       const tan = new THREE.Vector3(wN.x - wP.x, 0, wN.z - wP.z);
+      if (tan.lengthSq() < 1e-6 && Array.isArray(drv.samples) && drv.samples.length > 1) {
+        // When stationary at t=0 (e.g. standing start before lights out), look forward
+        // along the lap for the actual launch heading instead of defaulting to (0, 0, 1).
+        for (let k = 0; k < drv.samples.length; k += 1) {
+          const sk = drv.samples[k];
+          if (sk.t < t) continue;
+          const wk = this._toWorld(sk.x, sk.y);
+          const dx = wk.x - wBase.x;
+          const dz = wk.z - wBase.z;
+          if (dx * dx + dz * dz >= 1.0) {
+            tan.set(dx, 0, dz);
+            break;
+          }
+        }
+        if (tan.lengthSq() < 1e-6) {
+          for (let k = drv.samples.length - 1; k >= 0; k -= 1) {
+            const sk = drv.samples[k];
+            if (sk.t > t) continue;
+            const wk = this._toWorld(sk.x, sk.y);
+            const dx = wBase.x - wk.x;
+            const dz = wBase.z - wk.z;
+            if (dx * dx + dz * dz >= 1.0) {
+              tan.set(dx, 0, dz);
+              break;
+            }
+          }
+        }
+      }
       if (tan.lengthSq() < 1e-6) tan.set(0, 0, 1);
       else tan.normalize();
       return { pos: new THREE.Vector3(w.x, 0.05, w.z), tan };

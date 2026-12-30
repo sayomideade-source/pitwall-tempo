@@ -2707,6 +2707,259 @@ def test_precomputed_bundles_integrity_and_no_telemetry_bloat():
         assert forbidden not in drv_raw
 
 
+def test_openf1_client_allows_position_and_caches_starting_grid(tmp_path: Path):
+    """OpenF1Client must allow /v1/position and cache get_positions responses."""
+    from src.openf1_client import OpenF1Client
+
+    assert "position" in OpenF1Client.ALLOWED_ENDPOINTS
+    client = OpenF1Client(cache_dir=tmp_path, min_delay_s=0.0)
+    assert hasattr(client, "get_positions")
+
+    calls: list[str] = []
+
+    class _FakeResp:
+        status_code = 200
+        headers = {}
+
+        def json(self):
+            return [
+                {"session_key": 7953, "driver_number": 1, "position": 1, "date": "2023-03-05T14:01:06.787000+00:00"},
+                {"session_key": 7953, "driver_number": 11, "position": 2, "date": "2023-03-05T14:01:06.787000+00:00"},
+            ]
+
+        def raise_for_status(self):
+            return None
+
+    def _fake_get(url, timeout=8):
+        calls.append(url)
+        return _FakeResp()
+
+    client.session.get = _fake_get
+    first = client.get_positions(7953, date_lte="2023-03-05T15:03:53+00:00")
+    second = client.get_positions(7953, date_lte="2023-03-05T15:03:53+00:00")
+    assert len(first) == 2 and second == first
+    assert len(calls) == 1
+    assert "/position?" in calls[0]
+    assert "session_key=7953" in calls[0]
+
+
+def test_lap_replay_exposes_pre_lights_grid_pos_bahrain_7953_ver_vs_per():
+    """Lap 1 replay must expose pre-lights grid_pos (VER P1, PER P2) — never post-T1 LEC P2."""
+
+    class BahrainGridStub(StubOpenF1Client):
+        def get_session_by_key(self, session_key: int):
+            return {"session_key": session_key, "session_type": "Race", "session_name": "Race"}
+
+        def get_drivers(self, session_key: int):
+            return [
+                {"driver_number": 1, "name_acronym": "VER", "full_name": "Max Verstappen", "team_name": "Red Bull Racing", "team_colour": "3671C6"},
+                {"driver_number": 11, "name_acronym": "PER", "full_name": "Sergio Perez", "team_name": "Red Bull Racing", "team_colour": "3671C6"},
+            ]
+
+        def get_stints(self, session_key: int, driver_number: int):
+            return [{"stint_number": 1, "lap_start": 1, "lap_end": 57, "compound": "SOFT", "tyre_age_at_start": 0}]
+
+        def get_race_control(self, session_key: int):
+            return []
+
+        def get_laps(self, session_key: int, driver_number: int):
+            return [
+                {
+                    "lap_number": 1,
+                    "date_start": "2023-03-05T15:03:38.500000+00:00",
+                    "lap_duration": 99.359 if driver_number == 1 else 101.405,
+                    "is_pit_out_lap": False,
+                }
+            ]
+
+        def get_positions(self, session_key: int, date_lte: str | None = None):
+            # Pre-lights grid: VER P1, PER P2, LEC P3
+            # Post-T1 update (+12s after lights out): LEC overtook PER to P2 — must NOT override pre-lights grid!
+            return [
+                {"driver_number": 1, "position": 1, "date": "2023-03-05T14:01:06.787000+00:00"},
+                {"driver_number": 11, "position": 2, "date": "2023-03-05T14:01:06.787000+00:00"},
+                {"driver_number": 16, "position": 3, "date": "2023-03-05T14:01:06.787000+00:00"},
+                {"driver_number": 11, "position": 3, "date": "2023-03-05T15:03:50.000000+00:00"},
+                {"driver_number": 16, "position": 2, "date": "2023-03-05T15:03:50.000000+00:00"},
+            ]
+
+    client = TestClient(create_app(BahrainGridStub()))
+    res = client.get("/api/sessions/7953/lap-replay?drivers=1,11&lap=1")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["grid_source"] == "openf1_position"
+    by_num = {d["number"]: d for d in body["drivers"]}
+    assert by_num[1]["grid_pos"] == 1
+    assert by_num[11]["grid_pos"] == 2
+
+
+def test_lap_replay_grid_pos_graceful_degrade_and_qualifying_omitted():
+    """If /v1/position fails, lap-replay still returns 200 with grid_pos=None and grid_source=unavailable."""
+
+    class FailingPosStub(StubOpenF1Client):
+        def get_session_by_key(self, session_key: int):
+            if session_key == 7768:
+                return {"session_key": session_key, "session_type": "Qualifying", "session_name": "Qualifying"}
+            return {"session_key": session_key, "session_type": "Race", "session_name": "Race"}
+
+        def get_drivers(self, session_key: int):
+            return [
+                {"driver_number": 4, "name_acronym": "NOR", "full_name": "Lando Norris", "team_name": "McLaren", "team_colour": "FF8000"},
+                {"driver_number": 1, "name_acronym": "VER", "full_name": "Max Verstappen", "team_name": "Red Bull Racing", "team_colour": "3671C6"},
+            ]
+
+        def get_stints(self, session_key: int, driver_number: int):
+            return [{"stint_number": 1, "lap_start": 1, "lap_end": 20, "compound": "SOFT", "tyre_age_at_start": 0}]
+
+        def get_race_control(self, session_key: int):
+            return []
+
+        def get_laps(self, session_key: int, driver_number: int):
+            return [
+                {
+                    "lap_number": 1,
+                    "date_start": "2024-11-03T15:49:57.515000+00:00",
+                    "lap_duration": 92.218 if driver_number == 4 else 99.654,
+                    "is_pit_out_lap": False,
+                }
+            ]
+
+        def get_positions(self, session_key: int, date_lte: str | None = None):
+            raise RuntimeError("upstream 503")
+
+    client = TestClient(create_app(FailingPosStub()))
+    r_race = client.get("/api/sessions/9636/lap-replay?drivers=4,1&lap=1")
+    assert r_race.status_code == 200
+    b_race = r_race.json()
+    assert b_race["grid_source"] == "unavailable"
+    assert all(d["grid_pos"] is None for d in b_race["drivers"])
+
+    r_quali = client.get("/api/sessions/7768/lap-replay?drivers=4,1&lap=1")
+    assert r_quali.status_code == 200
+    b_quali = r_quali.json()
+    assert all(d["grid_pos"] is None for d in b_quali["drivers"])
+
+
+def test_js_grid_start_correction_bahrain_china_brazil_and_guards():
+    """Verify resolveStandingGridStartCorrection and existing Race Clock / Ghost / Lapped guards in Node."""
+    import json
+    import subprocess
+
+    repo_root = Path(__file__).resolve().parents[1]
+    sim_replay_url = (repo_root / "web" / "js" / "simReplay.js").as_uri()
+    script = f"""
+import {{
+  resolveStandingGridStartCorrection,
+  computeRaceClockOffsets,
+  formatSimGapLabel,
+}} from '{sim_replay_url}';
+
+function makeDrv(code, num, gridPos, x0, y0, dx, dy, lapTime = 100) {{
+  const samples = [];
+  for (let i = 0; i <= 20; i++) {{
+    const t = i * 0.25;
+    const step = i * i * 0.5;
+    samples.push({{ t, x: x0 + dx * step, y: y0 + dy * step, speed: i * 10 }});
+  }}
+  return {{ code, number: num, gridPos, lapTime, maxT: lapTime, samples }};
+}}
+
+const out = {{
+  // Bahrain 2023 (7953): VER P1 at (-280,3559), PER P2 at (-280,3575) — wrong direction (+16 units ahead)
+  bahrain: resolveStandingGridStartCorrection(
+    makeDrv('VER', 1, 1, -280, 3559, 0.03, 1.0, 99.359),
+    makeDrv('PER', 11, 2, -280, 3575, 0.03, 1.0, 101.405),
+    {{ isRace: true, lap: 1 }}
+  ),
+  // China 2026 Sprint (11240): SAI P15 & ALO P17 both at (-8325,-7058) — collapsed 0.0m duplicate
+  china_sprint: resolveStandingGridStartCorrection(
+    makeDrv('SAI', 55, 15, -8325, -7058, 0.9, -0.4, 95),
+    makeDrv('ALO', 14, 17, -8325, -7058, 0.9, -0.4, 96),
+    {{ isRace: true, lap: 1 }}
+  ),
+  // Brazil 2024 (9636): NOR P1 at (-3576,-5658), VER P17 at (-3882,-4430) — valid, must NOT override
+  brazil: resolveStandingGridStartCorrection(
+    makeDrv('NOR', 4, 1, -3576, -5658, 0.242, -0.970, 92.218),
+    makeDrv('VER', 1, 17, -3882, -4430, 0.242, -0.970, 99.654),
+    {{ isRace: true, lap: 1 }}
+  ),
+  // Azerbaijan 2023 Sprint (9069): LEC P1 vs PER P2 (53.3 units behind) — valid direction, must NOT override
+  azerbaijan_sprint: resolveStandingGridStartCorrection(
+    makeDrv('LEC', 16, 1, 1856, -261, 0.92, 0.39, 104),
+    makeDrv('PER', 11, 2, 1807, -282, 0.92, 0.39, 104.5),
+    {{ isRace: true, lap: 1 }}
+  ),
+  // Guards: missing gridPos, rolling SC, pit lane, non-race
+  missing_grid: resolveStandingGridStartCorrection(
+    makeDrv('VER', 1, null, -280, 3559, 0.03, 1.0),
+    makeDrv('PER', 11, 2, -280, 3575, 0.03, 1.0),
+    {{ isRace: true, lap: 1 }}
+  ),
+  rolling_sc: resolveStandingGridStartCorrection(
+    makeDrv('VER', 1, 1, -280, 3559, 0.03, 1.0),
+    makeDrv('PER', 11, 2, -280, 3575, 0.03, 1.0),
+    {{ isRace: true, lap: 1, isRollingOrSc: true }}
+  ),
+  pit_lane: resolveStandingGridStartCorrection(
+    makeDrv('VER', 1, 1, -280, 3559, 0.03, 1.0),
+    makeDrv('PER', 11, 2, -280, 3575, 0.03, 1.0),
+    {{ isRace: true, lap: 1, isPitLane: true }}
+  ),
+  // Spain 2023 (9102) pit-lane starter P20 far ahead of P1 (>250 units): must NOT be pulled onto grid
+  spain_pit_lane_ahead: resolveStandingGridStartCorrection(
+    makeDrv('VER', 1, 1, 823, -1121, -0.612, -0.791, 78),
+    makeDrv('SAR', 2, 20, -317, -2593, -0.612, -0.791, 82),
+    {{ isRace: true, lap: 1 }}
+  ),
+  // Austria 2023 Sprint (9117) VER P1 vs PER P2 (22.8 units collapsed): MUST be corrected
+  austria_sprint: resolveStandingGridStartCorrection(
+    makeDrv('VER', 1, 1, 147, -1466, 0.99, 0.14, 70),
+    makeDrv('PER', 11, 2, 124.4, -1469.2, 0.99, 0.14, 71),
+    {{ isRace: true, lap: 1 }}
+  ),
+  quali_guard: resolveStandingGridStartCorrection(
+    makeDrv('VER', 1, 1, -280, 3559, 0.03, 1.0),
+    makeDrv('PER', 11, 2, -280, 3575, 0.03, 1.0),
+    {{ isRace: false, lap: 1 }}
+  ),
+  quali_rc: computeRaceClockOffsets({{ session_type: 'Qualifying', laps: [] }}, [1, 11], 2),
+  lapped_label: formatSimGapLabel({{ gapVal: 116.857, isLapped: true, lapsDown: 1, leaderCode: 'VER', lap: 40 }}),
+}};
+console.log(JSON.stringify(out));
+"""
+    proc = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+    assert proc.returncode == 0, f"node failed: {proc.stderr}"
+    data = json.loads(proc.stdout)
+
+    assert data["bahrain"]["applied"] is True
+    assert data["bahrain"]["reason"] == "wrong-direction"
+    assert data["bahrain"]["leaderIndex"] == 0
+    assert data["bahrain"]["trailerIndex"] == 1
+    assert data["bahrain"]["slotDiff"] == 1
+    assert abs(data["bahrain"]["gridGapDistRaw"] - 80.0) < 0.01
+
+    assert data["china_sprint"]["applied"] is True
+    assert data["china_sprint"]["reason"] == "same-position"
+    assert data["china_sprint"]["leaderIndex"] == 0
+    assert data["china_sprint"]["trailerIndex"] == 1
+    assert data["china_sprint"]["slotDiff"] == 2
+    assert abs(data["china_sprint"]["gridGapDistRaw"] - 160.0) < 0.01
+
+    assert data["brazil"]["applied"] is False
+    assert data["azerbaijan_sprint"]["applied"] is False
+    assert data["missing_grid"]["applied"] is False
+    assert data["rolling_sc"]["applied"] is False
+    assert data["pit_lane"]["applied"] is False
+    assert data["spain_pit_lane_ahead"]["applied"] is False
+    assert data["austria_sprint"]["applied"] is True
+    assert data["austria_sprint"]["reason"] == "same-position"
+    assert data["austria_sprint"]["gridGapDistRaw"] == 80.0
+    assert data["quali_guard"]["applied"] is False
+    assert data["quali_rc"]["supported"] is False
+    assert data["lapped_label"] == "+1L (1 lap down vs VER L40)"
+
+
+
 
 
 

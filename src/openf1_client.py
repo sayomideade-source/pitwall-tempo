@@ -56,6 +56,7 @@ class OpenF1Client:
             "pit",
             "car_data",
             "location",
+            "position",
         }
     )
     _FILTER_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -355,4 +356,17 @@ class OpenF1Client:
             "location",
             params={"session_key": session_key, "driver_number": driver_number},
             raw_filters=[f"date>={date_start}", f"date<{date_end}"],
+        )
+
+    def get_positions(
+        self,
+        session_key: int,
+        date_lte: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch /v1/position rows for a session (used for Lap 1 starting grid order)."""
+        raw_filters = [f"date<={date_lte}"] if date_lte else None
+        return self.get(
+            "position",
+            params={"session_key": int(session_key)},
+            raw_filters=raw_filters,
         )

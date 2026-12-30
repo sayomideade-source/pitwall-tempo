@@ -1921,6 +1921,62 @@ def create_app(
         any_deleted = bool(rc_flags["deleted"])
         driver_payloads: list[dict[str, Any]] = []
 
+        # Resolve true pre-lights starting grid order from OpenF1 /v1/position for Race/Sprint Lap 1.
+        # Prefer latest row <= Lap 1 date_start (so Turn 1 overtakes never overwrite the standing grid);
+        # fall back to earliest row <= date_start + 15s only for drivers with no pre-lights timestamp.
+        # Never fabricate grid positions: if unavailable or upstream errors, leave grid_pos=None.
+        grid_pos_by_drv: dict[int, int] = {}
+        grid_source = "unavailable"
+        if is_race and lap == 1 and hasattr(api_client, "get_positions"):
+            lap1_starts: list[datetime] = []
+            for dn in driver_numbers:
+                l1_row = next(
+                    (r for r in replay_laps_by_drv[int(dn)] if r.get("lap_number") is not None and int(r["lap_number"]) == 1),
+                    None,
+                )
+                ds_raw = l1_row.get("date_start") if l1_row else None
+                if ds_raw:
+                    try:
+                        lap1_starts.append(datetime.fromisoformat(str(ds_raw).replace("Z", "+00:00")))
+                    except ValueError:
+                        pass
+            if lap1_starts:
+                t_lights = min(lap1_starts)
+                date_lte_str = (t_lights + timedelta(seconds=15.0)).isoformat()
+                try:
+                    pos_rows = api_client.get_positions(session_key, date_lte=date_lte_str) or []
+                except Exception:
+                    pos_rows = []
+                pre_lights: dict[int, tuple[datetime, int]] = {}
+                earliest_any: dict[int, tuple[datetime, int]] = {}
+                for row in pos_rows:
+                    raw_dn = row.get("driver_number")
+                    raw_pos = row.get("position")
+                    raw_dt = row.get("date")
+                    if raw_dn is None or raw_pos is None or not raw_dt:
+                        continue
+                    try:
+                        dn_int = int(raw_dn)
+                        pos_int = int(raw_pos)
+                        row_dt = datetime.fromisoformat(str(raw_dt).replace("Z", "+00:00"))
+                    except (TypeError, ValueError):
+                        continue
+                    if pos_int < 1:
+                        continue
+                    if row_dt <= t_lights:
+                        prev_pre = pre_lights.get(dn_int)
+                        if prev_pre is None or row_dt > prev_pre[0]:
+                            pre_lights[dn_int] = (row_dt, pos_int)
+                    prev_any = earliest_any.get(dn_int)
+                    if prev_any is None or row_dt < prev_any[0]:
+                        earliest_any[dn_int] = (row_dt, pos_int)
+                for dn_int, (_, pos_int) in earliest_any.items():
+                    grid_pos_by_drv[dn_int] = pos_int
+                for dn_int, (_, pos_int) in pre_lights.items():
+                    grid_pos_by_drv[dn_int] = pos_int
+                if all(int(dn) in grid_pos_by_drv for dn in driver_numbers):
+                    grid_source = "openf1_position"
+
         for drv_num in driver_numbers:
             drv_meta = roster_by_num[drv_num]
             drv_laps = replay_laps_by_drv[int(drv_num)]
@@ -2005,6 +2061,7 @@ def create_app(
                     "lap_time": lap_time,
                     "compound": stint_info["compound"],
                     "tyre_age": stint_info["tyre_age"],
+                    "grid_pos": grid_pos_by_drv.get(int(drv_num)) if (is_race and lap == 1) else None,
                     "samples": samples,
                 }
             )
@@ -2029,6 +2086,7 @@ def create_app(
             "lap": int(lap),
             **lap_totals,
             "session_type": session_type,
+            "grid_source": grid_source if (is_race and lap == 1) else "not_applicable",
             "flags": {
                 "pit": any_pit,
                 "safety_car": bool(rc_flags["safety_car"]),

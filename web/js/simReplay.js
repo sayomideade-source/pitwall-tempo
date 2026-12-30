@@ -126,6 +126,10 @@ function normalizeReplayDriver(raw, index) {
     maxT: Math.max(lastSampleT, lapTime > 0 ? lapTime : 0),
     compound: raw?.compound || null,
     tyreAge: Number.isFinite(Number(raw?.tyre_age)) ? Number(raw.tyre_age) : null,
+    gridPos:
+      Number.isFinite(Number(raw?.grid_pos)) && Number(raw.grid_pos) >= 1
+        ? Math.round(Number(raw.grid_pos))
+        : null,
     samples,
   };
 }
@@ -151,6 +155,7 @@ export function buildLapReplaySession(apiData) {
     lap: Number(apiData?.lap) || 1,
     totalLaps: Number(apiData?.total_laps) || 1,
     sessionType: apiData?.session_type || 'Race',
+    gridSource: apiData?.grid_source || 'unavailable',
     flags,
     drivers,
   };
@@ -464,6 +469,132 @@ export function timeAtDistProgress(samples, distFrac) {
   const span = fracs[hi] - fracs[lo];
   const f = span > 1e-9 ? Math.max(0, Math.min(1, (distFrac - fracs[lo]) / span)) : 0;
   return samples[lo].t + (samples[hi].t - samples[lo].t) * f;
+}
+
+/**
+ * Standard FIA Formula 1 standing-start longitudinal grid slot spacing in OpenF1 raw units (~10 units/m => 8m = 80 units).
+ * Used ONLY when real /v1/position grid order contradicts corrupted/collapsed /v1/location coordinates at t=0.
+ */
+const GRID_SLOT_SPACING_RAW = 80.0;
+const GRID_COLLAPSED_RAW_DIST = 25.0;
+const GRID_WRONG_DIR_RAW_PROJ = 5.0;
+const GRID_WRONG_DIR_MAX_DIST = 250.0;
+const GRID_BLEND_WINDOW_SEC = 3.5;
+
+/**
+ * Determine whether Lap 1 standing-start /v1/location coordinates contradict the true /v1/position starting grid.
+ * Returns { applied: false, reason } when data is valid, missing, rolling/SC, pit-lane, or non-race (never fabricates).
+ * Returns { applied: true, reason, leaderIndex, trailerIndex, slotDiff, gridGapDistRaw, correctionRaw, blendWindowSec }
+ * ONLY when both drivers have valid distinct gridPos AND raw location is collapsed (< 2.5m) or wrong-direction (> 0.5m).
+ */
+export function resolveStandingGridStartCorrection(
+  d1,
+  d2,
+  { isRace = true, lap = 1, isRollingOrSc = false, isPitLane = false } = {},
+) {
+  if (!isRace || Number(lap) !== 1) return { applied: false, reason: 'not_standing_lap1' };
+  if (isRollingOrSc) return { applied: false, reason: 'rolling_or_sc' };
+  if (isPitLane) return { applied: false, reason: 'pit_lane' };
+
+  const g1 = Number(d1?.gridPos);
+  const g2 = Number(d2?.gridPos);
+  if (!Number.isInteger(g1) || g1 < 1 || !Number.isInteger(g2) || g2 < 1 || g1 === g2) {
+    return { applied: false, reason: 'missing_grid_pos' };
+  }
+  const s1 = d1?.samples;
+  const s2 = d2?.samples;
+  if (!Array.isArray(s1) || s1.length < 2 || !Array.isArray(s2) || s2.length < 2) {
+    return { applied: false, reason: 'missing_samples' };
+  }
+
+  const leaderIndex = g1 < g2 ? 0 : 1;
+  const trailerIndex = 1 - leaderIndex;
+  const leaderSamples = leaderIndex === 0 ? s1 : s2;
+  const trailerSamples = trailerIndex === 0 ? s1 : s2;
+  const lx0 = Number(leaderSamples[0].x);
+  const ly0 = Number(leaderSamples[0].y);
+  const tx0 = Number(trailerSamples[0].x);
+  const ty0 = Number(trailerSamples[0].y);
+  if (![lx0, ly0, tx0, ty0].every(Number.isFinite)) {
+    return { applied: false, reason: 'non_finite_coords' };
+  }
+
+  // Launch heading tangent from leader's first displacement >= 30 raw units (~3m), else last sample.
+  let ux = 0;
+  let uy = 1;
+  let foundDir = false;
+  for (let i = 1; i < leaderSamples.length; i += 1) {
+    const dx = Number(leaderSamples[i].x) - lx0;
+    const dy = Number(leaderSamples[i].y) - ly0;
+    const dist = Math.hypot(dx, dy);
+    if (dist >= 30.0) {
+      ux = dx / dist;
+      uy = dy / dist;
+      foundDir = true;
+      break;
+    }
+  }
+  if (!foundDir) {
+    const last = leaderSamples[leaderSamples.length - 1];
+    const dx = Number(last.x) - lx0;
+    const dy = Number(last.y) - ly0;
+    const dist = Math.hypot(dx, dy);
+    if (dist > 1e-6) {
+      ux = dx / dist;
+      uy = dy / dist;
+      foundDir = true;
+    }
+  }
+  if (!foundDir) return { applied: false, reason: 'no_launch_tangent' };
+
+  const dx0 = tx0 - lx0;
+  const dy0 = ty0 - ly0;
+  const rawDistAtStart = Math.hypot(dx0, dy0);
+  // Negative means trailer is behind leader along launch tangent (expected).
+  const longProjAtStart = dx0 * ux + dy0 * uy;
+
+  let reason = null;
+  if (longProjAtStart > GRID_WRONG_DIR_RAW_PROJ && rawDistAtStart < GRID_WRONG_DIR_MAX_DIST) {
+    reason = 'wrong-direction';
+  } else if (rawDistAtStart < GRID_COLLAPSED_RAW_DIST) {
+    reason = 'same-position';
+  }
+  if (!reason) {
+    return {
+      applied: false,
+      reason: 'location_consistent',
+      rawDistAtStart,
+      longProjAtStart,
+    };
+  }
+
+  const slotDiff = Math.abs(g1 - g2);
+  const gridGapDistRaw = slotDiff * GRID_SLOT_SPACING_RAW;
+  const targetTx = lx0 - ux * gridGapDistRaw;
+  const targetTy = ly0 - uy * gridGapDistRaw;
+
+  return {
+    applied: true,
+    reason,
+    leaderIndex,
+    trailerIndex,
+    slotDiff,
+    gridGapDistRaw,
+    rawDistAtStart,
+    longProjAtStart,
+    correctionRaw: { x: targetTx - tx0, y: targetTy - ty0 },
+    blendWindowSec: GRID_BLEND_WINDOW_SEC,
+  };
+}
+
+/**
+ * Smooth blend weight in [0, 1] for fading a standing-grid correction back into real /v1/location samples.
+ */
+export function gridCorrectionBlendWeight(elapsedSec, blendWindowSec = GRID_BLEND_WINDOW_SEC) {
+  if (!Number.isFinite(elapsedSec) || elapsedSec <= 0) return 1;
+  if (!Number.isFinite(blendWindowSec) || blendWindowSec <= 0 || elapsedSec >= blendWindowSec) return 0;
+  const u = Math.max(0, Math.min(1, elapsedSec / blendWindowSec));
+  return 1 - u * u * (3 - 2 * u);
 }
 
 /**
