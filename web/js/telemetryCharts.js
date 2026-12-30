@@ -22,17 +22,28 @@ function resolveLapSectorBounds(lap, telemetry) {
 }
 
 function buildSectorMarkLines(laps, telemetry, lapColors, palette) {
-  if (!Array.isArray(laps) || laps.length === 0) return [];
-  const refIdx = Math.max(0, laps.findIndex((l) => l.lap_id === telemetry?.reference_lap_id));
-  const resolved = laps
-    .map((lap) => ({
-      code: lap.driver_code || '',
-      color: lapColors[lap.lap_id] || normalizeHexColor(lap.team_colour),
-      lineType: lap.is_secondary_style ? 'dashed' : 'solid',
-      bounds: resolveLapSectorBounds(lap, telemetry),
-    }))
-    .filter((r) => Array.isArray(r.bounds));
-  if (resolved.length === 0) return [];
+  if (!Array.isArray(laps) || laps.length === 0) {
+    return { marks: [], sectorStatus: 'none', availableCodes: [], missingCodes: [] };
+  }
+  const refLapId = telemetry?.reference_lap_id;
+  const annotated = laps.map((lap) => ({
+    code: lap.driver_code || '',
+    isRef: lap.lap_id === refLapId,
+    color: lapColors[lap.lap_id] || normalizeHexColor(lap.team_colour),
+    lineType: lap.is_secondary_style ? 'dashed' : 'solid',
+    bounds: resolveLapSectorBounds(lap, telemetry),
+  }));
+  const resolved = annotated.filter((r) => Array.isArray(r.bounds));
+  const missing = annotated.filter((r) => !Array.isArray(r.bounds));
+  const availableCodes = resolved.map((r) => r.code).filter(Boolean);
+  const missingCodes = missing.map((r) => r.code).filter(Boolean);
+
+  if (resolved.length === 0) {
+    return { marks: [], sectorStatus: 'unavailable', availableCodes, missingCodes };
+  }
+
+  const sectorStatus = missing.length > 0 ? 'partial' : 'full';
+  const refEntry = resolved.find((r) => r.isRef) || resolved[0];
 
   const marks = [];
   const tags = ['S2', 'S3'];
@@ -42,7 +53,7 @@ function buildSectorMarkLines(laps, telemetry, lapColors, palette) {
     const spread = Math.max(...vals) - Math.min(...vals);
 
     if (resolved.length === 1 || spread <= 0.5) {
-      const v = resolved[refIdx].bounds[i];
+      const v = refEntry.bounds[i];
       marks.push({
         xAxis: v,
         lineStyle: { color: palette.gridBorder, type: 'dashed', width: 1 },
@@ -75,7 +86,7 @@ function buildSectorMarkLines(laps, telemetry, lapColors, palette) {
       });
     }
   }
-  return marks;
+  return { marks, sectorStatus, availableCodes, missingCodes };
 }
 
 export class TelemetryChartsManager {
@@ -176,7 +187,12 @@ export class TelemetryChartsManager {
     this.init(theme);
     const palette = getThemePalette(theme);
     const laps = telemetry?.laps || [];
-    const sectorMarks = buildSectorMarkLines(laps, telemetry, lapColors, palette);
+    const {
+      marks: sectorMarks,
+      sectorStatus,
+      availableCodes,
+      missingCodes,
+    } = buildSectorMarkLines(laps, telemetry, lapColors, palette);
 
     for (const ch of TELEMETRY_CHANNELS) {
       const inst = this.charts.get(ch.key);
@@ -253,6 +269,33 @@ export class TelemetryChartsManager {
             font: '700 18px sans-serif',
           },
         });
+        if (ch.key === 'speed' && sectorStatus === 'unavailable') {
+          graphicItems.push({
+            type: 'text',
+            right: 24,
+            top: 8,
+            silent: true,
+            style: {
+              text: 'Sector splits unavailable',
+              fill: palette.subtext,
+              font: '600 10.5px monospace',
+            },
+          });
+        } else if (ch.key === 'speed' && sectorStatus === 'partial') {
+          const availTxt = availableCodes.length ? availableCodes.join(', ') : 'reference';
+          const missTxt = missingCodes.length ? `; unavailable: ${missingCodes.join(', ')}` : '';
+          graphicItems.push({
+            type: 'text',
+            right: 24,
+            top: 8,
+            silent: true,
+            style: {
+              text: `Sector splits: partial (${availTxt}${missTxt})`,
+              fill: palette.subtext,
+              font: '600 10.5px monospace',
+            },
+          });
+        }
         if (ch.key === 'drs' && !hasAnyDrs) {
           graphicItems.push({
             type: 'text',

@@ -253,6 +253,24 @@ export function computeRaceClockOffsets(analysis, driverNums, lap, lapTimeline =
       const leaderIndex = startMs[0] <= startMs[1] ? 0 : 1;
       const trailerIndex = 1 - leaderIndex;
       const rawGapSec = Math.abs(startMs[0] - startMs[1]) / 1000;
+      const leaderNum = Number(driverNums[leaderIndex]);
+      const trailerMs = startMs[trailerIndex];
+      const leaderLapRow = allLaps.find(
+        (l) => Number(l.driver_number) === leaderNum && Number(l.lap_number) === Number(lap),
+      );
+      const leaderDur = Number(leaderLapRow?.lap_duration);
+      // Detect lapped deficit: prefer exact next-lap timestamp crossing count, else compare rawGapSec to leader's lap duration.
+      let lapsDown = 0;
+      const leaderLaterStarts = allLaps
+        .filter((l) => Number(l.driver_number) === leaderNum && Number(l.lap_number) > Number(lap) && l.date_start)
+        .map((l) => ({ ln: Number(l.lap_number), ms: Date.parse(String(l.date_start)) }))
+        .filter((x) => Number.isFinite(x.ms) && x.ms <= trailerMs);
+      if (leaderLaterStarts.length > 0) {
+        lapsDown = leaderLaterStarts.length;
+      } else if (Number.isFinite(leaderDur) && leaderDur > 30 && rawGapSec >= leaderDur) {
+        lapsDown = Math.max(1, Math.floor(rawGapSec / leaderDur));
+      }
+      const isLapped = lapsDown >= 1;
       return {
         offsets: [(maxMs - startMs[0]) / 1000, (maxMs - startMs[1]) / 1000],
         rawGapSec,
@@ -260,6 +278,8 @@ export function computeRaceClockOffsets(analysis, driverNums, lap, lapTimeline =
         trailerIndex,
         direction: leaderIndex === 0 ? 'driver0_ahead' : 'driver1_ahead',
         reference: 'lap_start_timestamp',
+        isLapped,
+        lapsDown,
         supported: true,
         source: 'date_start',
       };
@@ -444,6 +464,21 @@ export function timeAtDistProgress(samples, distFrac) {
   const span = fracs[hi] - fracs[lo];
   const f = span > 1e-9 ? Math.max(0, Math.min(1, (distFrac - fracs[lo]) / span)) : 0;
   return samples[lo].t + (samples[hi].t - samples[lo].t) * f;
+}
+
+/**
+ * Format GAP readout honestly. Never emit bare "+116.857s" when a car is lapped.
+ */
+export function formatSimGapLabel({ gapVal, isLapped = false, lapsDown = 0, leaderCode = '', lap = null } = {}) {
+  if (isLapped && Number(lapsDown) >= 1) {
+    const n = Math.round(Number(lapsDown));
+    const unit = n === 1 ? '1 lap' : `${n} laps`;
+    const refPart = leaderCode ? ` vs ${leaderCode}` : '';
+    const lapPart = Number.isFinite(Number(lap)) && Number(lap) >= 1 ? ` L${Math.round(Number(lap))}` : '';
+    return `+${n}L (${unit} down${refPart}${lapPart})`;
+  }
+  if (!Number.isFinite(gapVal)) return '—';
+  return `+${gapVal.toFixed(3)}s`;
 }
 
 /**

@@ -13,6 +13,7 @@ import {
   buildLapIndexTimeline,
   computeRaceClockOffsets,
   computeDistanceGapSec,
+  formatSimGapLabel,
   sampleDriverAtTime,
 } from './simReplay.js';
 
@@ -493,6 +494,9 @@ export class SimViewController {
     this._prefetchAbort = null;
     this._lapIndexAbort = null;
     this._loadingLap = false;
+    this._loadingLapKey = null;
+    this._lapIndexInFlightKey = null;
+    this._hasSyncedInitialUrl = false;
     this._advancingLap = false;
     this._fetchError = null;
     this._lapTimeline = null;
@@ -520,6 +524,7 @@ export class SimViewController {
     this._webglReady = false;
 
     this._injectStylesAndDom();
+    this._syncToggleButtons();
     this._initThree();
     this._bindEvents();
     store.subscribe((s) => {
@@ -536,7 +541,7 @@ export class SimViewController {
         this.syncFromStore();
       }
     });
-    this.syncFromStore();
+    this._syncToggleButtons();
   }
 
   _injectStylesAndDom() {
@@ -672,8 +677,8 @@ export class SimViewController {
         <div class="sim-ctrl-group" role="group" aria-label="Replay Mode">
           <span class="sim-ctrl-label">Mode</span>
           <div class="sim-seg-group">
-            <button type="button" class="sim-seg-btn active" data-sim-mode="lap">Lap-by-Lap</button>
-            <button type="button" class="sim-seg-btn" data-sim-mode="fastest">Fastest Clean</button>
+            <button type="button" class="sim-seg-btn ${this.replayMode === 'lap' ? 'active' : ''}" data-sim-mode="lap" aria-pressed="${this.replayMode === 'lap' ? 'true' : 'false'}">Lap-by-Lap</button>
+            <button type="button" class="sim-seg-btn ${this.replayMode === 'fastest' ? 'active' : ''}" data-sim-mode="fastest" aria-pressed="${this.replayMode === 'fastest' ? 'true' : 'false'}">Fastest Clean</button>
           </div>
           <div class="sim-lap-wrap" id="sim-lap-wrap">
             <button type="button" class="btn btn-ghost btn-sm" id="sim-lap-prev" aria-label="Previous Lap">◀</button>
@@ -685,29 +690,29 @@ export class SimViewController {
         <div class="sim-ctrl-group" role="group" aria-label="Sync Mode">
           <span class="sim-ctrl-label">Sync</span>
           <div class="sim-seg-group">
-            <button type="button" class="sim-seg-btn active" data-sim-sync="race">Race Clock</button>
-            <button type="button" class="sim-seg-btn" data-sim-sync="ghost">Ghost Start</button>
+            <button type="button" class="sim-seg-btn ${this.syncMode === 'race' ? 'active' : ''}" data-sim-sync="race" aria-pressed="${this.syncMode === 'race' ? 'true' : 'false'}">Race Clock</button>
+            <button type="button" class="sim-seg-btn ${this.syncMode === 'ghost' ? 'active' : ''}" data-sim-sync="ghost" aria-pressed="${this.syncMode === 'ghost' ? 'true' : 'false'}">Ghost Start</button>
           </div>
         </div>
         <div class="sim-ctrl-group" role="group" aria-label="Camera Mode">
           <span class="sim-ctrl-label">Camera</span>
           <div class="sim-cam-group" style="flex-wrap:wrap;">
-            <button type="button" class="btn btn-secondary btn-sm sim-cam-btn active" id="sim-cam-both" data-sim-cam="both">Follow Both</button>
-            <button type="button" class="btn btn-secondary btn-sm sim-cam-btn" id="sim-cam-car1" data-sim-cam="car1">Car 1</button>
-            <button type="button" class="btn btn-secondary btn-sm sim-cam-btn" id="sim-cam-car2" data-sim-cam="car2">Car 2</button>
-            <button type="button" class="btn btn-secondary btn-sm sim-cam-btn" id="sim-cam-overview" data-sim-cam="overview">Overview</button>
+            <button type="button" class="btn btn-secondary btn-sm sim-cam-btn ${this.cameraMode === 'both' ? 'active' : ''}" id="sim-cam-both" data-sim-cam="both" aria-pressed="${this.cameraMode === 'both' ? 'true' : 'false'}">Follow Both</button>
+            <button type="button" class="btn btn-secondary btn-sm sim-cam-btn ${this.cameraMode === 'car1' ? 'active' : ''}" id="sim-cam-car1" data-sim-cam="car1" aria-pressed="${this.cameraMode === 'car1' ? 'true' : 'false'}">Car 1</button>
+            <button type="button" class="btn btn-secondary btn-sm sim-cam-btn ${this.cameraMode === 'car2' ? 'active' : ''}" id="sim-cam-car2" data-sim-cam="car2" aria-pressed="${this.cameraMode === 'car2' ? 'true' : 'false'}">Car 2</button>
+            <button type="button" class="btn btn-secondary btn-sm sim-cam-btn ${this.cameraMode === 'overview' ? 'active' : ''}" id="sim-cam-overview" data-sim-cam="overview" aria-pressed="${this.cameraMode === 'overview' ? 'true' : 'false'}">Overview</button>
           </div>
         </div>
         <div class="sim-ctrl-group" role="group" aria-label="Simulation Speed">
           <span class="sim-ctrl-label">Speed</span>
           <div class="sim-speed-group">
-            <button type="button" class="btn btn-secondary btn-sm sim-speed-btn active" data-sim-speed="1">1x</button>
-            <button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="4">4x</button>
-            <button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="8">8x</button>
-            <button type="button" class="btn btn-secondary btn-sm sim-speed-btn" data-sim-speed="16">16x</button>
+            <button type="button" class="btn btn-secondary btn-sm sim-speed-btn ${this.speed === 1 ? 'active' : ''}" data-sim-speed="1" aria-pressed="${this.speed === 1 ? 'true' : 'false'}">1x</button>
+            <button type="button" class="btn btn-secondary btn-sm sim-speed-btn ${this.speed === 4 ? 'active' : ''}" data-sim-speed="4" aria-pressed="${this.speed === 4 ? 'true' : 'false'}">4x</button>
+            <button type="button" class="btn btn-secondary btn-sm sim-speed-btn ${this.speed === 8 ? 'active' : ''}" data-sim-speed="8" aria-pressed="${this.speed === 8 ? 'true' : 'false'}">8x</button>
+            <button type="button" class="btn btn-secondary btn-sm sim-speed-btn ${this.speed === 16 ? 'active' : ''}" data-sim-speed="16" aria-pressed="${this.speed === 16 ? 'true' : 'false'}">16x</button>
           </div>
         </div>
-        <button type="button" class="btn btn-secondary btn-sm sim-theatre-trigger" id="sim-theatre-btn" title="Expand simulation to theatre mode">Theatre</button>
+        <button type="button" class="btn btn-secondary btn-sm sim-theatre-trigger" id="sim-theatre-btn" aria-pressed="false" title="Expand simulation to theatre mode">Theatre</button>
       `;
     }
 
@@ -1124,18 +1129,43 @@ export class SimViewController {
   }
 
   setSyncMode(mode) {
-    if (!['race', 'ghost'].includes(mode) || this.syncMode === mode) return;
+    if (!['race', 'ghost'].includes(mode)) return;
+    if (mode === 'race' && this._isNonRaceSession()) return;
+    if (this.syncMode === mode) return;
     this.syncMode = mode;
-    for (const b of this.syncBtns) {
-      const on = b.dataset.simSync === mode;
-      b.classList.toggle('active', on);
-      b.setAttribute('aria-pressed', on ? 'true' : 'false');
-    }
+    this._syncToggleButtons();
     store.update({ simSync: mode }, { syncUrl: store.state.viewMode === 'sim', notify: false });
     this.elapsedSec = 0;
     this.pause();
     this._camSnapNext = true;
     this.draw(0);
+  }
+
+  _syncToggleButtons() {
+    for (const b of this.modeBtns || []) {
+      const on = b.dataset.simMode === this.replayMode;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    for (const b of this.syncBtns || []) {
+      const on = b.dataset.simSync === this.syncMode;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    for (const b of this.camBtns || []) {
+      const on = b.dataset.simCam === this.cameraMode;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    for (const b of this.speedBtns || []) {
+      const on = Number(b.dataset.simSpeed) === this.speed;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    this._syncContinuousButtons();
+    if (this.theatreBtn) {
+      this.theatreBtn.setAttribute('aria-pressed', this.isTheatre ? 'true' : 'false');
+    }
   }
 
   _syncContinuousButtons() {
@@ -1163,9 +1193,7 @@ export class SimViewController {
       // Race Clock semantics default when entering Continuous mode
       if (this.syncMode !== 'race') {
         this.syncMode = 'race';
-        for (const b of this.syncBtns) {
-          b.classList.toggle('active', b.dataset.simSync === 'race');
-        }
+        this._syncToggleButtons();
       }
       if (this._hasValidRosterDrivers()) {
         this._loadLapIndex();
@@ -1263,9 +1291,12 @@ export class SimViewController {
   async _loadLapIndex() {
     if (!this._hasTwoDrivers()) return;
     const { sessionKey, selectedDrivers } = store.state;
+    const idxKey = `${sessionKey}:${(selectedDrivers || []).slice(0, 2).join(',')}`;
+    if (this._lapIndexInFlightKey === idxKey) return;
     this._lapIndexAbort?.abort();
     const ctrl = new AbortController();
     this._lapIndexAbort = ctrl;
+    this._lapIndexInFlightKey = idxKey;
     this._lapIndexError = null;
     try {
       const raw = await fetchLapIndex(sessionKey, selectedDrivers.slice(0, 2), ctrl.signal);
@@ -1292,6 +1323,8 @@ export class SimViewController {
       }
       this._lapIndexError = err?.message || 'Lap index unavailable';
       this._updateFlagsBanner();
+    } finally {
+      if (this._lapIndexInFlightKey === idxKey) this._lapIndexInFlightKey = null;
     }
   }
 
@@ -1877,7 +1910,15 @@ export class SimViewController {
         return `<option value="${l}">Lap ${l}</option>`;
       }).join('');
     }
-    this.selectedLap = Math.max(1, Math.min(total, this.selectedLap));
+    const hasLoadedTotals = Boolean(
+      Number(store.state.analysis?.total_laps) > 0
+      || Number(store.state.analysis?.comparison_total_laps) > 0
+      || Number(this._lapTimeline?.totalLaps) > 0
+      || Number(this._session?.totalLaps) > 0
+    );
+    if (hasLoadedTotals) {
+      this.selectedLap = Math.max(1, Math.min(total, this.selectedLap));
+    }
     this.lapSelect.value = String(this.selectedLap);
     if (this.lapWrap) {
       this.lapWrap.style.display = this.replayMode === 'lap' ? 'inline-flex' : 'none';
@@ -1904,8 +1945,21 @@ export class SimViewController {
     for (const el of controls) {
       if (el) el.disabled = !playEnabled;
     }
-    for (const b of [...this.modeBtns, ...this.syncBtns]) {
+    for (const b of this.modeBtns) {
       b.disabled = !effectiveEnabled;
+    }
+    for (const b of this.syncBtns) {
+      if (b.dataset.simSync === 'race' && isNonRace) {
+        b.disabled = true;
+        b.title = 'Race Clock is unavailable in non-race sessions — use Ghost Start';
+      } else {
+        b.disabled = !effectiveEnabled;
+        b.title = '';
+      }
+    }
+    if (this.thSyncBtn) {
+      this.thSyncBtn.disabled = !effectiveEnabled || isNonRace;
+      this.thSyncBtn.title = isNonRace ? 'Race Clock is unavailable in non-race sessions — use Ghost Start' : '';
     }
     if (this.continuousBtn) this.continuousBtn.disabled = !effectiveEnabled || !isLap || isNonRace;
     if (this.thContinuousBtn) this.thContinuousBtn.disabled = !effectiveEnabled || !isLap || isNonRace;
@@ -1915,7 +1969,59 @@ export class SimViewController {
     if (this.lapNextBtn) this.lapNextBtn.disabled = !effectiveEnabled || !isLap || this.selectedLap >= this.totalLaps;
   }
 
+  resetForSeasonSwitch(targetYear, statusText = 'Loading…') {
+    this._fetchAbort?.abort();
+    this._prefetchAbort?.abort();
+    this._lapIndexAbort?.abort();
+    this._lapIndexInFlightKey = null;
+    this._loadingLap = false;
+    this._loadingLapKey = null;
+    this._fetchError = null;
+    this._lastDriversKey = '';
+    this._lastNonRaceKey = '';
+    this._session = null;
+    this._lapTimeline = null;
+    this._lapEvents = [];
+    this._lapCache.clear();
+    this._inflightLaps.clear();
+    this._trackKey = '';
+    this._carKey = '';
+    this.pause({ skipDraw: true });
+    this._clearSimCardReadouts();
+    this._renderScrubberEvents();
+    this._updateLowerThirdBanner();
+    if (this.flagsBannerEl) this.flagsBannerEl.innerHTML = '';
+    if (this.subtitleEl) this.subtitleEl.textContent = `${targetYear} Season • ${statusText}`;
+    for (const tag of this.tagEls) tag?.classList.add('hidden');
+    for (const off of this.offscreenEls) off?.classList.add('hidden');
+    if (this._carsGroup) this._carsGroup.visible = false;
+    if (this._trailsGroup) this._trailsGroup.visible = false;
+    if (this._trackGroup) this._trackGroup.visible = false;
+    this._setControlsEnabled(false);
+    if (this.emptyOverlayEl) {
+      this.emptyOverlayEl.textContent = `${targetYear} Season • ${statusText}`;
+      this.emptyOverlayEl.classList.remove('hidden');
+    }
+    if (this._webglReady && this.renderer && this.scene && this.camera) {
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
+
   syncFromStore() {
+    // Re-sync URL-driven Sim defaults on first run after bootstrap calls store.initFromUrl().
+    if (!this._hasSyncedInitialUrl) {
+      this._hasSyncedInitialUrl = true;
+      const urlMode = store.state.simMode === 'fastest' ? 'fastest' : 'lap';
+      const urlSync = store.state.simSync === 'ghost' ? 'ghost' : 'race';
+      this.replayMode = urlMode;
+      this.syncMode = urlSync;
+      const urlLap = Number(store.state.simLap);
+      if (Number.isFinite(urlLap) && urlLap >= 1) {
+        this.selectedLap = Math.round(urlLap);
+      }
+      this._syncToggleButtons();
+    }
+
     const { selectedDrivers, sessionKey, analysis } = store.state;
     if (!this._hasTwoDrivers()) {
       this._lastDriversKey = '';
@@ -1963,7 +2069,7 @@ export class SimViewController {
       this.pause({ skipDraw: true });
       const urlSimLap = Number(store.state.simLap);
       const refLapNum = Number(store.state.telemetry?.laps?.[0]?.lap_number);
-      if (Number.isFinite(urlSimLap) && urlSimLap > 1) {
+      if (Number.isFinite(urlSimLap) && urlSimLap >= 1) {
         this.selectedLap = Math.max(1, Math.min(this.totalLaps > 1 ? this.totalLaps : urlSimLap, Math.round(urlSimLap)));
       } else {
         this.selectedLap = Number.isFinite(refLapNum) && refLapNum >= 1
@@ -1996,9 +2102,7 @@ export class SimViewController {
         this._syncContinuousButtons();
         if (this.syncMode !== 'ghost') {
           this.syncMode = 'ghost';
-          for (const b of this.syncBtns) {
-            b.classList.toggle('active', b.dataset.simSync === 'ghost');
-          }
+          this._syncToggleButtons();
         }
       } else {
         let savedCont = null;
@@ -2058,8 +2162,15 @@ export class SimViewController {
 
   prefetchActive() {
     if (!this._hasValidRosterDrivers() || this.replayMode !== 'lap') return;
+    const cacheKey = this._getLapCacheKey(this.selectedLap);
+    if ((this._loadingLap && this._loadingLapKey === cacheKey) || this._getCachedLap(this.selectedLap)) {
+      if (this.continuous && !this._lapTimeline && !this._lapIndexInFlightKey) {
+        this._loadLapIndex();
+      }
+      return;
+    }
     this._fetchOrGetLap(this.selectedLap).catch(() => {});
-    if (this.continuous && !this._lapTimeline) {
+    if (this.continuous && !this._lapTimeline && !this._lapIndexInFlightKey) {
       this._loadLapIndex();
     }
   }
@@ -2135,10 +2246,14 @@ export class SimViewController {
       return;
     }
 
+    const cacheKey = this._getLapCacheKey(targetLap);
+    if (this._loadingLap && this._loadingLapKey === cacheKey) return;
+
     this._fetchAbort?.abort();
     const ctrl = new AbortController();
     this._fetchAbort = ctrl;
     this._loadingLap = true;
+    this._loadingLapKey = cacheKey;
     this._loadStartedAt = performance.now();
     this._fetchError = null;
     this._setControlsEnabled(true);
@@ -2149,6 +2264,7 @@ export class SimViewController {
       const built = await this._fetchOrGetLap(targetLap, ctrl.signal);
       if (ctrl.signal.aborted || targetLap !== this.selectedLap) return;
       this._loadingLap = false;
+      this._loadingLapKey = null;
       this._session = built;
       this._syncLapTotalsFromSource(built);
       const analysisTotal = Number(store.state.analysis?.comparison_total_laps ?? store.state.analysis?.total_laps);
@@ -2869,7 +2985,8 @@ export class SimViewController {
       }
     }
 
-    const { offsets } = this._getStartOffsets();
+    const rc = this._getStartOffsets();
+    const offsets = rc.offsets || [0, 0];
     const clampedElapsed = Math.max(0, Math.min(this.elapsedSec, maxTime));
     let gapVal = null;
     if (this.replayMode === 'fastest' && clampedElapsed >= maxTime) {
@@ -2880,7 +2997,7 @@ export class SimViewController {
 
     // Spatial separation fallback ONLY in Race Clock mode (e.g. Lap 1 standing start grid slots).
     // In Ghost Start mode, cars launch side-by-side at t=0 so GAP must start at +0.000s.
-    if (this.syncMode === 'race' && !this._isNonRaceSession() && gapVal !== null && gapVal < 0.01 && s1 && s2 && this._worldTransform) {
+    if (this.syncMode === 'race' && !this._isNonRaceSession() && !rc.isLapped && gapVal !== null && gapVal < 0.01 && s1 && s2 && this._worldTransform) {
       const w1 = this._toWorld(s1.x, s1.y);
       const w2 = this._toWorld(s2.x, s2.y);
       const spatialDist = Math.hypot(w1.x - w2.x, w1.z - w2.z);
@@ -2891,7 +3008,14 @@ export class SimViewController {
       }
     }
 
-    const gapText = Number.isFinite(gapVal) ? `+${gapVal.toFixed(3)}s` : '—';
+    const leaderDrv = rc.leaderIndex === 1 ? d2 : d1;
+    const gapText = formatSimGapLabel({
+      gapVal,
+      isLapped: Boolean(rc.isLapped && this.syncMode === 'race' && this.replayMode === 'lap'),
+      lapsDown: rc.lapsDown || 0,
+      leaderCode: leaderDrv?.code || '',
+      lap: this._session?.lap || this.selectedLap,
+    });
     odometerUpdate(this.gapReadout, gapText, { animate: false });
     if (this.thLapEl && this._session) {
       const lapNum = this.replayMode === 'lap' ? this._session.lap : (d1.lapNumber || '—');

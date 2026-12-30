@@ -106,6 +106,18 @@ let telCtrl = null;
 const telemetryCharts = new TelemetryChartsManager({
   onHoverDistancePct: (pct) => { if (!store.state.playback.playing) telCtrl?.updateCursor(pct, { syncTooltip: false }); },
 });
+const strategyCdnFallbackIds = ['race-pace-chart', 'race-trace-chart', 'degradation-chart'];
+function ensureStrategyCdnFallback() {
+  if (window.echarts) return;
+  for (const id of strategyCdnFallbackIds) {
+    const dom = document.getElementById(id);
+    if (dom && !dom.dataset.cdnFallback) {
+      dom.dataset.cdnFallback = '1';
+      dom.innerHTML = '<div style="padding:18px;text-align:center;color:var(--text-secondary);font-size:12px;">Charts unavailable (chart library CDN blocked or failed to load).</div>';
+    }
+  }
+}
+
 const strategyCharts = new StrategyChartsManager({
   paceEl: els.racePaceChart, traceEl: els.raceTraceChart, degEl: els.degradationChart,
   onLapPointClick: (dNum, lNum) => telCtrl?.toggleLap(`${dNum}:${lNum}`),
@@ -1141,6 +1153,7 @@ async function loadYearCatalog(year, { preserve = true, isSeasonSwitch = false, 
     renderStrategy();
     telCtrl?.clearComparison({ syncUrl: false });
     renderEasyCornerInsights();
+    simCtrl?.resetForSeasonSwitch(targetYear, 'Loading…');
     if (els.eventSelect) els.eventSelect.innerHTML = '<option value="">Loading events…</option>';
     if (els.sessionSelect) els.sessionSelect.innerHTML = '<option value="">—</option>';
     drawDrivers({ loading: true });
@@ -1218,6 +1231,10 @@ async function loadYearCatalog(year, { preserve = true, isSeasonSwitch = false, 
       isSeasonSwitch: Boolean(isSeasonSwitch),
       historyMode,
     };
+    if (isSeasonSwitch) {
+      if (els.banner) els.banner.textContent = `${targetYear} Season • Failed to load`;
+      simCtrl?.resetForSeasonSwitch(targetYear, 'Failed to load — retry');
+    }
     drawDrivers({ loading: false });
     setStatus('Error', false);
     showError(`Failed to load ${targetYear} season catalog: ${err.message}`);
@@ -1483,6 +1500,7 @@ async function bootstrap() {
   if (bootstrapStarted) return;
   bootstrapStarted = true;
   store.initFromUrl();
+  simCtrl?.syncFromStore();
   if (store.state.urlWarnings?.length) {
     showNotice(store.state.urlWarnings.join(' '));
   }
@@ -1502,6 +1520,7 @@ async function bootstrap() {
     document.getElementById('lap-matrix-details')?.removeAttribute('open');
   }
   strategyCharts.init();
+  ensureStrategyCdnFallback();
   telemetryCharts.init(store.state.theme);
   trackMap.draw();
   easyTrackMap.draw();
