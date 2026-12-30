@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from collections import OrderedDict
+from datetime import datetime, timedelta, timezone
+import gzip
+import json
 import math
 import os
 from pathlib import Path
 import re
+import threading
 import time
 from typing import Any
 
@@ -40,7 +44,102 @@ from src.telemetry import align_lap_replay_samples, align_lap_telemetry, compare
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_WEB_DIR = REPO_ROOT / "web"
 DEFAULT_CACHE_DIR = REPO_ROOT / "data" / "cache"
+DEFAULT_PRECOMPUTED_DIR = REPO_ROOT / "data" / "precomputed"
 FALLBACK_TEAM_COLOUR = "#64748B"
+CACHE_SCHEMA_VERSION = "v1"
+RESPONSE_CACHE_MAX_ENTRIES = 128
+
+
+def _resolve_catalog_match(
+    events: list[dict[str, Any]],
+    year: int,
+    match_event: str | None,
+    match_session: str | None,
+) -> dict[str, Any]:
+    """Resolve optional cross-season event/session matching against normalized catalog events."""
+    target_ev_slug = _slugify(match_event or "")
+    target_sess_slug = _slugify(match_session or "")
+
+    def _find_matching_session(ev: dict[str, Any]) -> dict[str, Any] | None:
+        if not target_sess_slug:
+            return None
+        return next(
+            (
+                s
+                for s in ev["sessions"]
+                if target_sess_slug
+                in {s["session_slug"], _slugify(s["session_name"]), _slugify(s["session_type"])}
+            ),
+            None,
+        )
+
+    matched_event = None
+    if target_ev_slug:
+        candidates = [
+            ev
+            for ev in events
+            if target_ev_slug
+            in {
+                ev["event_slug"],
+                _slugify(ev["country_name"]),
+                _slugify(ev["location"]),
+                _slugify(ev["circuit_short_name"]),
+                _slugify(ev["meeting_name"]),
+            }
+        ]
+        if candidates:
+            # Prefer GP/Race events over Testing when multiple meetings share a circuit/country.
+            candidates.sort(
+                key=lambda ev: (
+                    0 if _find_matching_session(ev) is not None else 1,
+                    1 if ev.get("is_testing") else 0,
+                    0 if ev.get("has_race") else 1,
+                )
+            )
+            matched_event = candidates[0]
+    event_preserved = matched_event is not None
+    default_event = next((ev for ev in events if not ev.get("is_testing")), events[0] if events else None)
+    chosen_event = matched_event if matched_event is not None else default_event
+
+    matched_sess = _find_matching_session(chosen_event) if chosen_event else None
+    session_preserved = event_preserved and (matched_sess is not None)
+    chosen_sess = (
+        matched_sess
+        if matched_sess is not None
+        else (chosen_event["sessions"][-1] if chosen_event and chosen_event["sessions"] else None)
+    )
+
+    fallback_reason: str | None = None
+    if not events:
+        fallback_reason = f"No events available for season {year}."
+    elif not event_preserved and match_event:
+        fallback_reason = f"Event '{match_event}' is not on the {year} calendar; defaulted to {chosen_event['country_name']}."
+    elif not session_preserved and match_session and chosen_event:
+        fallback_reason = f"Session '{match_session}' is not available for {chosen_event['country_name']} {year}; defaulted to {chosen_sess['session_name'] if chosen_sess else 'none'}."
+
+    return {
+        "matched_meeting_key": chosen_event["meeting_key"] if chosen_event else None,
+        "matched_session_key": chosen_sess["session_key"] if chosen_sess else None,
+        "event_preserved": event_preserved,
+        "session_preserved": session_preserved,
+        "fallback_reason": fallback_reason,
+    }
+
+
+def _load_precomputed_json_gz(path: Path, expected_version: str) -> dict[str, Any] | None:
+    """Safely load a schema-versioned gzipped JSON bundle, returning None on miss/mismatch/error."""
+    try:
+        if not path.is_file():
+            return None
+        raw = gzip.decompress(path.read_bytes())
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict):
+            return None
+        if data.get("schema_version") != expected_version:
+            return None
+        return data
+    except (OSError, ValueError, EOFError, json.JSONDecodeError):
+        return None
 
 LAP_OUTPUT_COLUMNS = [
     "driver_number",
@@ -843,10 +942,81 @@ def _resolve_deployment_identity() -> dict[str, str]:
 def create_app(
     client: OpenF1Client | None = None,
     web_dir: Path | str | None = None,
+    precomputed_dir: Path | str | None = None,
 ) -> FastAPI:
     """Create and configure the PitWall Tempo FastAPI application."""
     api_client = client if client is not None else OpenF1Client(cache_dir=DEFAULT_CACHE_DIR)
     resolved_web_dir = Path(web_dir) if web_dir is not None else DEFAULT_WEB_DIR
+    # Use precomputed bundles by default only for production (no injected test stub).
+    if precomputed_dir is not None:
+        resolved_precomputed_dir: Path | None = Path(precomputed_dir)
+    elif client is None:
+        resolved_precomputed_dir = DEFAULT_PRECOMPUTED_DIR
+    else:
+        resolved_precomputed_dir = None
+
+    precomputed_lock = threading.Lock()
+    precomputed_catalogs_loaded = False
+    precomputed_catalogs: dict[str, dict[str, Any]] = {}
+    precomputed_session_years: dict[int, int] = {}
+    precomputed_drivers_loaded = False
+    precomputed_drivers: dict[str, list[dict[str, Any]]] = {}
+
+    def _get_precomputed_catalog(year: int) -> dict[str, Any] | None:
+        nonlocal precomputed_catalogs_loaded, precomputed_catalogs, precomputed_session_years
+        if resolved_precomputed_dir is None:
+            return None
+        with precomputed_lock:
+            if not precomputed_catalogs_loaded:
+                bundle = _load_precomputed_json_gz(
+                    resolved_precomputed_dir / "catalogs.json.gz",
+                    CACHE_SCHEMA_VERSION,
+                )
+                years_map = bundle.get("years") if isinstance(bundle, dict) else None
+                if isinstance(years_map, dict):
+                    precomputed_catalogs = years_map
+                    for yr_str, yr_payload in years_map.items():
+                        if not isinstance(yr_payload, dict):
+                            continue
+                        try:
+                            yr_int = int(yr_str)
+                        except (TypeError, ValueError):
+                            continue
+                        for ev in yr_payload.get("events", []):
+                            if not isinstance(ev, dict):
+                                continue
+                            for sess in ev.get("sessions", []):
+                                if isinstance(sess, dict) and sess.get("session_key") is not None:
+                                    precomputed_session_years[int(sess["session_key"])] = yr_int
+                precomputed_catalogs_loaded = True
+            payload = precomputed_catalogs.get(str(int(year)))
+            return payload if isinstance(payload, dict) else None
+
+    def _get_precomputed_session_year(session_key: int) -> int | None:
+        if resolved_precomputed_dir is None:
+            return None
+        if not precomputed_catalogs_loaded:
+            # Trigger lazy catalog bundle load to populate session_key -> year index.
+            _get_precomputed_catalog(2023)
+        with precomputed_lock:
+            return precomputed_session_years.get(int(session_key))
+
+    def _get_precomputed_drivers(session_key: int) -> list[dict[str, Any]] | None:
+        nonlocal precomputed_drivers_loaded, precomputed_drivers
+        if resolved_precomputed_dir is None:
+            return None
+        with precomputed_lock:
+            if not precomputed_drivers_loaded:
+                bundle = _load_precomputed_json_gz(
+                    resolved_precomputed_dir / "drivers.json.gz",
+                    CACHE_SCHEMA_VERSION,
+                )
+                sessions_map = bundle.get("sessions") if isinstance(bundle, dict) else None
+                if isinstance(sessions_map, dict):
+                    precomputed_drivers = sessions_map
+                precomputed_drivers_loaded = True
+            roster = precomputed_drivers.get(str(int(session_key)))
+            return roster if isinstance(roster, list) else None
 
     is_vercel = bool(os.environ.get("VERCEL"))
     application = FastAPI(
@@ -934,6 +1104,56 @@ def create_app(
         "Vercel-CDN-Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
     }
 
+    historical_api_cache_headers = {
+        "Cache-Control": "public, max-age=300, s-maxage=3600",
+        "CDN-Cache-Control": "public, s-maxage=86400, stale-while-revalidate=604800",
+        "Vercel-CDN-Cache-Control": "public, s-maxage=86400, stale-while-revalidate=604800",
+    }
+
+    def _cache_headers_for_year(year: int | None) -> dict[str, str]:
+        if year is not None and int(year) < datetime.now(timezone.utc).year:
+            return historical_api_cache_headers
+        return api_cache_headers
+
+    def _cache_headers_for_session(session_meta: dict[str, Any] | None) -> dict[str, str]:
+        if isinstance(session_meta, dict):
+            for key in ("date_end", "date_start"):
+                raw_dt = session_meta.get(key)
+                if raw_dt:
+                    try:
+                        parsed = datetime.fromisoformat(str(raw_dt).replace("Z", "+00:00"))
+                        return _cache_headers_for_year(parsed.year)
+                    except ValueError:
+                        continue
+            raw_year = session_meta.get("year")
+            if raw_year is not None:
+                try:
+                    return _cache_headers_for_year(int(raw_year))
+                except (TypeError, ValueError):
+                    pass
+        return api_cache_headers
+
+    response_cache_lock = threading.Lock()
+    response_cache: OrderedDict[tuple[Any, ...], tuple[dict[str, Any], dict[str, str]]] = OrderedDict()
+
+    def _response_cache_get(key: tuple[Any, ...]) -> tuple[dict[str, Any], dict[str, str]] | None:
+        with response_cache_lock:
+            entry = response_cache.get(key)
+            if entry is not None:
+                response_cache.move_to_end(key)
+            return entry
+
+    def _response_cache_put(
+        key: tuple[Any, ...],
+        content: dict[str, Any],
+        headers: dict[str, str],
+    ) -> None:
+        with response_cache_lock:
+            response_cache[key] = (content, headers)
+            response_cache.move_to_end(key)
+            while len(response_cache) > RESPONSE_CACHE_MAX_ENTRIES:
+                response_cache.popitem(last=False)
+
     no_store_headers = {
         "Cache-Control": "no-store",
         "CDN-Cache-Control": "no-store",
@@ -953,6 +1173,21 @@ def create_app(
         match_event: str | None = Query(None, max_length=120, description="Optional event_slug/country/circuit to preserve across seasons"),
         match_session: str | None = Query(None, max_length=120, description="Optional session_slug/name/type to preserve across seasons"),
     ) -> JSONResponse:
+        cache_key = (CACHE_SCHEMA_VERSION, "catalog", int(year), match_event or "", match_session or "")
+        cached = _response_cache_get(cache_key)
+        if cached is not None:
+            return JSONResponse(content=cached[0], headers=cached[1])
+        precomp = _get_precomputed_catalog(year)
+        if precomp is not None:
+            payload = dict(precomp)
+            if match_event is not None or match_session is not None:
+                payload["resolution"] = _resolve_catalog_match(
+                    payload.get("events", []), year, match_event, match_session
+                )
+            sanitized = sanitize_records(payload)
+            headers = _cache_headers_for_year(year)
+            _response_cache_put(cache_key, sanitized, headers)
+            return JSONResponse(content=sanitized, headers=headers)
         sessions = api_client.get_sessions_for_year(year) or []
         meetings: dict[int, dict[str, Any]] = {}
         seen_session_keys: dict[int, set[int]] = {}
@@ -1037,84 +1272,34 @@ def create_app(
         }
 
         if match_event is not None or match_session is not None:
-            target_ev_slug = _slugify(match_event or "")
-            target_sess_slug = _slugify(match_session or "")
+            payload["resolution"] = _resolve_catalog_match(events, year, match_event, match_session)
 
-            def _find_matching_session(ev: dict[str, Any]) -> dict[str, Any] | None:
-                if not target_sess_slug:
-                    return None
-                return next(
-                    (
-                        s
-                        for s in ev["sessions"]
-                        if target_sess_slug
-                        in {s["session_slug"], _slugify(s["session_name"]), _slugify(s["session_type"])}
-                    ),
-                    None,
-                )
-
-            matched_event = None
-            if target_ev_slug:
-                candidates = [
-                    ev
-                    for ev in events
-                    if target_ev_slug
-                    in {
-                        ev["event_slug"],
-                        _slugify(ev["country_name"]),
-                        _slugify(ev["location"]),
-                        _slugify(ev["circuit_short_name"]),
-                        _slugify(ev["meeting_name"]),
-                    }
-                ]
-                if candidates:
-                    # Prefer GP/Race events over Testing when multiple meetings share a circuit/country.
-                    candidates.sort(
-                        key=lambda ev: (
-                            0 if _find_matching_session(ev) is not None else 1,
-                            1 if ev.get("is_testing") else 0,
-                            0 if ev.get("has_race") else 1,
-                        )
-                    )
-                    matched_event = candidates[0]
-            event_preserved = matched_event is not None
-            default_event = next((ev for ev in events if not ev.get("is_testing")), events[0] if events else None)
-            chosen_event = matched_event if matched_event is not None else default_event
-
-            matched_sess = _find_matching_session(chosen_event) if chosen_event else None
-            session_preserved = event_preserved and (matched_sess is not None)
-            chosen_sess = (
-                matched_sess
-                if matched_sess is not None
-                else (chosen_event["sessions"][-1] if chosen_event and chosen_event["sessions"] else None)
-            )
-
-            fallback_reason: str | None = None
-            if not events:
-                fallback_reason = f"No events available for season {year}."
-            elif not event_preserved and match_event:
-                fallback_reason = f"Event '{match_event}' is not on the {year} calendar; defaulted to {chosen_event['country_name']}."
-            elif not session_preserved and match_session and chosen_event:
-                fallback_reason = f"Session '{match_session}' is not available for {chosen_event['country_name']} {year}; defaulted to {chosen_sess['session_name'] if chosen_sess else 'none'}."
-
-            payload["resolution"] = {
-                "matched_meeting_key": chosen_event["meeting_key"] if chosen_event else None,
-                "matched_session_key": chosen_sess["session_key"] if chosen_sess else None,
-                "event_preserved": event_preserved,
-                "session_preserved": session_preserved,
-                "fallback_reason": fallback_reason,
-            }
-
+        sanitized = sanitize_records(payload)
+        headers = _cache_headers_for_year(year)
+        _response_cache_put(cache_key, sanitized, headers)
         return JSONResponse(
-            content=sanitize_records(payload),
-            headers=api_cache_headers,
+            content=sanitized,
+            headers=headers,
         )
 
     @application.get("/api/sessions/{session_key}/drivers")
     def get_session_drivers(session_key: int = PathParam(..., ge=1, le=_MAX_SESSION_KEY)) -> JSONResponse:
+        cache_key = (CACHE_SCHEMA_VERSION, "drivers", int(session_key))
+        cached = _response_cache_get(cache_key)
+        if cached is not None:
+            return JSONResponse(content=cached[0], headers=cached[1])
+        precomp_drivers = _get_precomputed_drivers(session_key)
+        if precomp_drivers is not None:
+            sess_year = _get_precomputed_session_year(session_key)
+            headers = _cache_headers_for_year(sess_year)
+            sanitized = sanitize_records({"session_key": int(session_key), "drivers": precomp_drivers})
+            _response_cache_put(cache_key, sanitized, headers)
+            return JSONResponse(content=sanitized, headers=headers)
         drivers = _build_session_drivers(api_client, session_key)
+        sanitized = sanitize_records({"session_key": int(session_key), "drivers": drivers})
+        _response_cache_put(cache_key, sanitized, api_cache_headers)
         return JSONResponse(
-            content=sanitize_records({"session_key": int(session_key), "drivers": drivers}),
+            content=sanitized,
             headers=api_cache_headers,
         )
 
@@ -1123,15 +1308,21 @@ def create_app(
         session_key: int = PathParam(..., ge=1, le=_MAX_SESSION_KEY),
         limit: int = Query(2, ge=1, le=6),
     ) -> JSONResponse:
+        cache_key = (CACHE_SCHEMA_VERSION, "top-drivers", int(session_key), int(limit))
+        cached = _response_cache_get(cache_key)
+        if cached is not None:
+            return JSONResponse(content=cached[0], headers=cached[1])
         top_drivers = _compute_top_drivers(api_client, session_key, limit=limit)
+        sanitized = sanitize_records(
+            {
+                "session_key": int(session_key),
+                "driver_numbers": [int(d["driver_number"]) for d in top_drivers],
+                "drivers": top_drivers,
+            }
+        )
+        _response_cache_put(cache_key, sanitized, api_cache_headers)
         return JSONResponse(
-            content=sanitize_records(
-                {
-                    "session_key": int(session_key),
-                    "driver_numbers": [int(d["driver_number"]) for d in top_drivers],
-                    "drivers": top_drivers,
-                }
-            ),
+            content=sanitized,
             headers=api_cache_headers,
         )
 
@@ -1143,6 +1334,18 @@ def create_app(
         iqr_k: float = Query(1.5, gt=0.0, le=10.0),
         pit_loss: float = Query(23.0, ge=0.0, le=120.0),
     ) -> JSONResponse:
+        cache_key = (
+            CACHE_SCHEMA_VERSION,
+            "analysis",
+            int(session_key),
+            drivers or "",
+            round(float(fuel_effect), 6),
+            round(float(iqr_k), 6),
+            round(float(pit_loss), 6),
+        )
+        cached = _response_cache_get(cache_key)
+        if cached is not None:
+            return JSONResponse(content=cached[0], headers=cached[1])
         roster = _build_session_drivers(api_client, session_key)
         roster_by_num = {int(d["driver_number"]): d for d in roster}
         driver_numbers = _resolve_session_driver_numbers(api_client, session_key, drivers, roster)
@@ -1343,13 +1546,20 @@ def create_app(
             "ideal_laps": ideal_laps,
             "pit_crossovers": pit_crossovers,
         }
-        return JSONResponse(content=sanitize_records(payload), headers=api_cache_headers)
+        sanitized = sanitize_records(payload)
+        headers = _cache_headers_for_session(session_meta)
+        _response_cache_put(cache_key, sanitized, headers)
+        return JSONResponse(content=sanitized, headers=headers)
 
     @application.get("/api/sessions/{session_key}/telemetry")
     def get_session_telemetry(
         session_key: int = PathParam(..., ge=1, le=_MAX_SESSION_KEY),
         laps: str = Query(..., max_length=128, description="Comma-separated driver:lap pairs, e.g. 14:36,55:37"),
     ) -> JSONResponse:
+        cache_key = (CACHE_SCHEMA_VERSION, "telemetry", int(session_key), laps)
+        cached = _response_cache_get(cache_key)
+        if cached is not None:
+            return JSONResponse(content=cached[0], headers=cached[1])
         lap_pairs = _parse_lap_pairs(laps)
         unique_drivers = {drv_num for drv_num, _ in lap_pairs}
         if len(unique_drivers) > 2:
@@ -1500,8 +1710,10 @@ def create_app(
         ref_aligned = next((l for l in aligned_laps if str(l.get("lap_id")) == str(ref_id)), aligned_laps[0] if aligned_laps else None)
         if ref_aligned and ref_aligned.get("sector_boundaries_pct"):
             compared["sector_boundaries_pct"] = ref_aligned["sector_boundaries_pct"]
+        sanitized = sanitize_records({"session_key": int(session_key), **compared})
+        _response_cache_put(cache_key, sanitized, api_cache_headers)
         return JSONResponse(
-            content=sanitize_records({"session_key": int(session_key), **compared}),
+            content=sanitized,
             headers=api_cache_headers,
         )
 
@@ -1510,6 +1722,10 @@ def create_app(
         session_key: int = PathParam(..., ge=1, le=_MAX_SESSION_KEY),
         drivers: str | None = Query(None, max_length=128, description="Comma-separated driver numbers (max 2), e.g. 14,55"),
     ) -> JSONResponse:
+        cache_key = (CACHE_SCHEMA_VERSION, "lap-index", int(session_key), drivers or "")
+        cached = _response_cache_get(cache_key)
+        if cached is not None:
+            return JSONResponse(content=cached[0], headers=cached[1])
         roster = _build_session_drivers(api_client, session_key)
         roster_by_num = {int(d["driver_number"]): d for d in roster}
         driver_numbers = _resolve_session_driver_numbers(api_client, session_key, drivers, roster)
@@ -1664,7 +1880,10 @@ def create_app(
             "laps": laps_out,
             "events": events,
         }
-        return JSONResponse(content=sanitize_records(payload), headers=api_cache_headers)
+        sanitized = sanitize_records(payload)
+        headers = _cache_headers_for_session(session_meta)
+        _response_cache_put(cache_key, sanitized, headers)
+        return JSONResponse(content=sanitized, headers=headers)
 
     @application.get("/api/sessions/{session_key}/lap-replay")
     def get_session_lap_replay(
@@ -1672,6 +1891,10 @@ def create_app(
         drivers: str | None = Query(None, max_length=128, description="Comma-separated driver numbers (max 2), e.g. 14,55"),
         lap: int = Query(..., ge=1, le=500, description="Lap number to replay"),
     ) -> JSONResponse:
+        cache_key = (CACHE_SCHEMA_VERSION, "lap-replay", int(session_key), drivers or "", int(lap))
+        cached = _response_cache_get(cache_key)
+        if cached is not None:
+            return JSONResponse(content=cached[0], headers=cached[1])
         roster = _build_session_drivers(api_client, session_key)
         roster_by_num = {int(d["driver_number"]): d for d in roster}
         driver_numbers = _resolve_session_driver_numbers(api_client, session_key, drivers, roster)
@@ -1815,7 +2038,10 @@ def create_app(
             },
             "drivers": driver_payloads,
         }
-        return JSONResponse(content=sanitize_records(payload), headers=api_cache_headers)
+        sanitized = sanitize_records(payload)
+        headers = _cache_headers_for_session(session_meta)
+        _response_cache_put(cache_key, sanitized, headers)
+        return JSONResponse(content=sanitized, headers=headers)
 
     @application.get("/favicon.ico", response_model=None)
     def get_favicon():

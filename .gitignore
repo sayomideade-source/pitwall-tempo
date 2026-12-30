@@ -2,7 +2,10 @@
 __pycache__/
 *.pyc
 .pytest_cache/
-data/
+data/*
+!data/precomputed/
+data/precomputed/*
+!data/precomputed/*.json.gz
 .vercel/
 .superpowers/
 .env

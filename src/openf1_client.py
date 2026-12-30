@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import hashlib
 import json
 import math
@@ -59,7 +60,12 @@ class OpenF1Client:
     )
     _FILTER_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
-    def __init__(self, cache_dir: str | Path = "data/cache", min_delay_s: float = 0.35) -> None:
+    def __init__(
+        self,
+        cache_dir: str | Path = "data/cache",
+        min_delay_s: float = 0.35,
+        max_mem_entries: int = 256,
+    ) -> None:
         if os.environ.get("VERCEL") and _is_default_repo_cache(cache_dir):
             self.cache_dir = Path(tempfile.gettempdir()) / "pitwall_openf1_cache"
         else:
@@ -69,13 +75,28 @@ class OpenF1Client:
         except OSError:
             pass
         self.min_delay_s = min_delay_s
+        self.max_mem_entries = max(1, int(max_mem_entries))
         self._last_request_ts = 0.0
         self._rate_lock = threading.Lock()
         self._inflight_lock = threading.Lock()
         self._inflight: dict[str, _InFlightRequest] = {}
-        self._mem_cache: dict[str, list[dict[str, Any]]] = {}
+        self._mem_cache: OrderedDict[str, list[dict[str, Any]]] = OrderedDict()
         self._session_distance_cache: dict[int, int] = {}
         self.session = requests.Session()
+
+    def _mem_get(self, key: str) -> list[dict[str, Any]] | None:
+        with self._rate_lock:
+            val = self._mem_cache.get(key)
+            if val is not None:
+                self._mem_cache.move_to_end(key)
+            return val
+
+    def _mem_put(self, key: str, data: list[dict[str, Any]]) -> None:
+        with self._rate_lock:
+            self._mem_cache[key] = data
+            self._mem_cache.move_to_end(key)
+            while len(self._mem_cache) > self.max_mem_entries:
+                self._mem_cache.popitem(last=False)
 
     def _cache_path(
         self,
@@ -109,15 +130,13 @@ class OpenF1Client:
         cache_file = self._cache_path(endpoint, params, cleaned_filters or None)
 
         if use_cache:
-            with self._rate_lock:
-                cached = self._mem_cache.get(cache_file.name)
+            cached = self._mem_get(cache_file.name)
             if cached is not None:
                 return cached
             try:
                 if cache_file.exists():
                     data = json.loads(cache_file.read_text(encoding="utf-8"))
-                    with self._rate_lock:
-                        self._mem_cache[cache_file.name] = data
+                    self._mem_put(cache_file.name, data)
                     return data
             except (OSError, json.JSONDecodeError):
                 pass
@@ -146,8 +165,7 @@ class OpenF1Client:
         if use_cache:
             with self._inflight_lock:
                 # Re-check mem cache under lock to close the TOCTOU window after a leader finishes.
-                with self._rate_lock:
-                    cached = self._mem_cache.get(cache_file.name)
+                cached = self._mem_get(cache_file.name)
                 if cached is not None:
                     return cached
                 existing = self._inflight.get(cache_file.name)
@@ -186,8 +204,7 @@ class OpenF1Client:
                 if resp.status_code == 200:
                     data = resp.json()
                     if use_cache:
-                        with self._rate_lock:
-                            self._mem_cache[cache_file.name] = data
+                        self._mem_put(cache_file.name, data)
                         try:
                             cache_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
                         except OSError:

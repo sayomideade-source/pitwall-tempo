@@ -407,6 +407,8 @@ def test_endpoint_bounds_and_unknown_driver_400():
 
 
 def test_security_headers_and_cache_control():
+    from datetime import datetime, timezone
+
     client = TestClient(create_app(StubOpenF1Client()))
     res = client.get("/api/catalog?year=2023")
     assert res.status_code == 200
@@ -414,9 +416,17 @@ def test_security_headers_and_cache_control():
     assert res.headers.get("X-Content-Type-Options") == "nosniff"
     assert res.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
     assert res.headers.get("Permissions-Policy") == "camera=(), microphone=(), geolocation=()"
+    # Browser Cache-Control stays unchanged to avoid Chromium SWR duplicate reloads.
     assert res.headers.get("Cache-Control") == "public, max-age=300, s-maxage=3600"
-    assert res.headers.get("CDN-Cache-Control") == "public, s-maxage=3600, stale-while-revalidate=86400"
-    assert res.headers.get("Vercel-CDN-Cache-Control") == "public, s-maxage=3600, stale-while-revalidate=86400"
+    assert res.headers.get("CDN-Cache-Control") == "public, s-maxage=86400, stale-while-revalidate=604800"
+    assert res.headers.get("Vercel-CDN-Cache-Control") == "public, s-maxage=86400, stale-while-revalidate=604800"
+
+    cur_year = datetime.now(timezone.utc).year
+    res_cur = client.get(f"/api/catalog?year={cur_year}")
+    assert res_cur.status_code == 200
+    assert res_cur.headers.get("Cache-Control") == "public, max-age=300, s-maxage=3600"
+    assert res_cur.headers.get("CDN-Cache-Control") == "public, s-maxage=3600, stale-while-revalidate=86400"
+    assert res_cur.headers.get("Vercel-CDN-Cache-Control") == "public, s-maxage=3600, stale-while-revalidate=86400"
 
 
 def test_docs_disabled_when_vercel_set(monkeypatch):
@@ -1933,8 +1943,8 @@ def test_p3_static_asset_cache_headers():
     api = client.get("/api/catalog?year=2023")
     assert api.status_code == 200
     assert api.headers.get("Cache-Control") == "public, max-age=300, s-maxage=3600"
-    assert api.headers.get("CDN-Cache-Control") == "public, s-maxage=3600, stale-while-revalidate=86400"
-    assert api.headers.get("Vercel-CDN-Cache-Control") == "public, s-maxage=3600, stale-while-revalidate=86400"
+    assert api.headers.get("CDN-Cache-Control") == "public, s-maxage=86400, stale-while-revalidate=604800"
+    assert api.headers.get("Vercel-CDN-Cache-Control") == "public, s-maxage=86400, stale-while-revalidate=604800"
 
     for misc in ("/favicon.ico", "/robots.txt", "/sitemap.xml"):
         assert client.get(misc).status_code == 200
@@ -2404,6 +2414,297 @@ def test_openf1_client_timeout_and_concurrent_error_no_stampede_no_cache(tmp_pat
     assert r504.status_code == 504
     assert r504.headers.get("X-Frame-Options") == "DENY"
     assert r504.headers.get("X-Content-Type-Options") == "nosniff"
+
+
+def test_tiered_cdn_cache_headers_for_historical_vs_current_session():
+    from datetime import datetime, timezone
+
+    cur_year = datetime.now(timezone.utc).year
+
+    class MetaStub(StubOpenF1Client):
+        def get_session_by_key(self, session_key: int):
+            if session_key == 7953:
+                return {
+                    "session_key": 7953,
+                    "session_type": "Race",
+                    "session_name": "Race",
+                    "date_start": "2023-03-05T15:00:00+00:00",
+                }
+            if session_key == 9999:
+                return {
+                    "session_key": 9999,
+                    "session_type": "Race",
+                    "session_name": "Race",
+                    "date_start": f"{cur_year}-03-05T15:00:00+00:00",
+                }
+            return None
+
+    client = TestClient(create_app(MetaStub()))
+    for path in ("/api/sessions/7953/analysis?drivers=4,81", "/api/sessions/7953/lap-index?drivers=4,81"):
+        r_hist = client.get(path)
+        assert r_hist.status_code == 200
+        assert r_hist.headers.get("Cache-Control") == "public, max-age=300, s-maxage=3600"
+        assert r_hist.headers.get("CDN-Cache-Control") == "public, s-maxage=86400, stale-while-revalidate=604800"
+        assert r_hist.headers.get("Vercel-CDN-Cache-Control") == "public, s-maxage=86400, stale-while-revalidate=604800"
+
+    for path in ("/api/sessions/9999/analysis?drivers=4,81", "/api/sessions/9999/lap-index?drivers=4,81"):
+        r_cur = client.get(path)
+        assert r_cur.status_code == 200
+        assert r_cur.headers.get("Cache-Control") == "public, max-age=300, s-maxage=3600"
+        assert r_cur.headers.get("CDN-Cache-Control") == "public, s-maxage=3600, stale-while-revalidate=86400"
+        assert r_cur.headers.get("Vercel-CDN-Cache-Control") == "public, s-maxage=3600, stale-while-revalidate=86400"
+
+
+def test_response_cache_deduplicates_warm_requests_and_versions_key():
+    from src.app import CACHE_SCHEMA_VERSION
+
+    assert isinstance(CACHE_SCHEMA_VERSION, str) and len(CACHE_SCHEMA_VERSION) >= 2
+
+    class CountingStub(StubOpenF1Client):
+        def __init__(self) -> None:
+            super().__init__()
+            self.counts: dict[str, int] = {}
+
+        def _bump(self, name: str) -> None:
+            self.counts[name] = self.counts.get(name, 0) + 1
+
+        def get_sessions_for_year(self, year: int):
+            self._bump(f"sessions:{year}")
+            return super().get_sessions_for_year(year)
+
+        def get_drivers(self, session_key: int):
+            self._bump(f"drivers:{session_key}")
+            return super().get_drivers(session_key)
+
+        def get_laps(self, session_key: int, driver_number: int):
+            self._bump(f"laps:{session_key}:{driver_number}")
+            return super().get_laps(session_key, driver_number)
+
+        def get_stints(self, session_key: int, driver_number: int):
+            self._bump(f"stints:{session_key}:{driver_number}")
+            return super().get_stints(session_key, driver_number)
+
+        def get_race_control(self, session_key: int):
+            self._bump(f"rc:{session_key}")
+            return super().get_race_control(session_key)
+
+    stub = CountingStub()
+    client = TestClient(create_app(stub))
+
+    # Catalog warm hit avoids upstream call
+    assert client.get("/api/catalog?year=2023").status_code == 200
+    assert client.get("/api/catalog?year=2023").status_code == 200
+    assert stub.counts["sessions:2023"] == 1
+
+    # Distinct year misses cache
+    assert client.get("/api/catalog?year=2024").status_code == 200
+    assert stub.counts["sessions:2024"] == 1
+
+    # Drivers warm hit avoids upstream call
+    assert client.get("/api/sessions/7953/drivers").status_code == 200
+    assert client.get("/api/sessions/7953/drivers").status_code == 200
+    assert stub.counts["drivers:7953"] == 1
+
+    # Lap-index warm hit avoids upstream call
+    assert client.get("/api/sessions/7953/lap-index?drivers=4,81").status_code == 200
+    snap_idx = dict(stub.counts)
+    assert client.get("/api/sessions/7953/lap-index?drivers=4,81").status_code == 200
+    assert stub.counts == snap_idx
+
+    # Analysis warm hit avoids upstream call
+    assert client.get("/api/sessions/7953/analysis?drivers=4,81").status_code == 200
+    snap_ana = dict(stub.counts)
+    assert client.get("/api/sessions/7953/analysis?drivers=4,81").status_code == 200
+    assert stub.counts == snap_ana
+
+
+def test_response_cache_never_caches_errors():
+    import requests as _req
+
+    class FlakyCatalogStub(StubOpenF1Client):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+
+        def get_sessions_for_year(self, year: int):
+            self.calls += 1
+            if self.calls == 1:
+                raise _req.RequestException("transient upstream error")
+            return super().get_sessions_for_year(year)
+
+    stub = FlakyCatalogStub()
+    client = TestClient(create_app(stub))
+
+    r1 = client.get("/api/catalog?year=2023")
+    assert r1.status_code == 502
+    assert stub.calls == 1
+
+    r2 = client.get("/api/catalog?year=2023")
+    assert r2.status_code == 200
+    assert stub.calls == 2
+
+    # Subsequent warm request hits cached 200
+    r3 = client.get("/api/catalog?year=2023")
+    assert r3.status_code == 200
+    assert stub.calls == 2
+
+
+def test_openf1_client_mem_cache_is_bounded_lru(tmp_path: Path):
+    from unittest.mock import MagicMock
+    from src.openf1_client import OpenF1Client
+
+    o1 = OpenF1Client(cache_dir=tmp_path, min_delay_s=0.0, max_mem_entries=3)
+
+    def fake_get(url, timeout=8):
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = [{"url": url}]
+        return resp
+
+    o1.session.get = fake_get  # type: ignore[assignment]
+
+    for key in (101, 102, 103, 104):
+        o1.get("laps", {"session_key": key})
+
+    assert len(o1._mem_cache) == 3
+    k101 = o1._cache_path("laps", {"session_key": 101}).name
+    k104 = o1._cache_path("laps", {"session_key": 104}).name
+    assert k101 not in o1._mem_cache
+    assert k104 in o1._mem_cache
+
+
+def test_precomputed_cold_open_zero_upstream_calls():
+    from src.app import DEFAULT_PRECOMPUTED_DIR
+
+    class ForbidUpstreamClient(StubOpenF1Client):
+        def get_sessions_for_year(self, year: int):
+            raise AssertionError(f"Unexpected upstream catalog call for year={year}")
+
+        def get_drivers(self, session_key: int):
+            raise AssertionError(f"Unexpected upstream drivers call for session_key={session_key}")
+
+    client = TestClient(create_app(ForbidUpstreamClient(), precomputed_dir=DEFAULT_PRECOMPUTED_DIR))
+
+    r_cat = client.get("/api/catalog?year=2023")
+    assert r_cat.status_code == 200
+    body_cat = r_cat.json()
+    assert body_cat["year"] == 2023
+    assert body_cat["has_events"] is True
+    assert len(body_cat["events"]) >= 20
+    assert r_cat.headers.get("Cache-Control") == "public, max-age=300, s-maxage=3600"
+    assert r_cat.headers.get("CDN-Cache-Control") == "public, s-maxage=86400, stale-while-revalidate=604800"
+    assert r_cat.headers.get("Vercel-CDN-Cache-Control") == "public, s-maxage=86400, stale-while-revalidate=604800"
+
+    r_match = client.get("/api/catalog?year=2023&match_event=sakhir&match_session=race")
+    assert r_match.status_code == 200
+    assert r_match.json()["resolution"]["event_preserved"] is True
+    assert r_match.json()["resolution"]["session_preserved"] is True
+    assert r_match.json()["resolution"]["matched_session_key"] == 7953
+
+    r_drv = client.get("/api/sessions/7953/drivers")
+    assert r_drv.status_code == 200
+    drv_body = r_drv.json()
+    assert drv_body["session_key"] == 7953
+    assert len(drv_body["drivers"]) >= 18
+    assert r_drv.headers.get("Cache-Control") == "public, max-age=300, s-maxage=3600"
+    assert r_drv.headers.get("CDN-Cache-Control") == "public, s-maxage=86400, stale-while-revalidate=604800"
+    assert r_drv.headers.get("Vercel-CDN-Cache-Control") == "public, s-maxage=86400, stale-while-revalidate=604800"
+
+
+def test_precomputed_fallback_on_unbundled_year_and_session():
+    from src.app import DEFAULT_PRECOMPUTED_DIR
+
+    calls: list[tuple[str, int]] = []
+
+    class TrackingStub(StubOpenF1Client):
+        def get_sessions_for_year(self, year: int):
+            calls.append(("catalog", year))
+            return super().get_sessions_for_year(year)
+
+        def get_drivers(self, session_key: int):
+            calls.append(("drivers", session_key))
+            return super().get_drivers(session_key)
+
+    client = TestClient(create_app(TrackingStub(), precomputed_dir=DEFAULT_PRECOMPUTED_DIR))
+
+    # Bundled 2023 -> 0 upstream calls
+    assert client.get("/api/catalog?year=2023").status_code == 200
+    assert calls == []
+
+    # Unbundled year 2027 -> falls back to OpenF1 stub
+    assert client.get("/api/catalog?year=2027").status_code == 200
+    assert ("catalog", 2027) in calls
+
+    # Unbundled session key -> falls back to OpenF1 stub
+    assert client.get("/api/sessions/888888/drivers").status_code == 200
+    assert ("drivers", 888888) in calls
+
+
+def test_precomputed_schema_version_mismatch_falls_back(tmp_path: Path):
+    import gzip
+    import json
+
+    stale_cat = {
+        "schema_version": "v0-stale",
+        "generated_at": "2020-01-01T00:00:00+00:00",
+        "years": {"2023": {"year": 2023, "has_events": False, "gp_count": 0, "events": []}},
+    }
+    stale_drv = {
+        "schema_version": "v0-stale",
+        "generated_at": "2020-01-01T00:00:00+00:00",
+        "sessions": {"7953": []},
+    }
+    (tmp_path / "catalogs.json.gz").write_bytes(gzip.compress(json.dumps(stale_cat).encode("utf-8")))
+    (tmp_path / "drivers.json.gz").write_bytes(gzip.compress(json.dumps(stale_drv).encode("utf-8")))
+
+    calls: list[str] = []
+
+    class FallbackStub(StubOpenF1Client):
+        def get_sessions_for_year(self, year: int):
+            calls.append(f"catalog:{year}")
+            return super().get_sessions_for_year(year)
+
+        def get_drivers(self, session_key: int):
+            calls.append(f"drivers:{session_key}")
+            return super().get_drivers(session_key)
+
+    client = TestClient(create_app(FallbackStub(), precomputed_dir=tmp_path))
+
+    r_cat = client.get("/api/catalog?year=2023")
+    assert r_cat.status_code == 200
+    assert len(r_cat.json()["events"]) == 2
+    assert "catalog:2023" in calls
+
+    r_drv = client.get("/api/sessions/7953/drivers")
+    assert r_drv.status_code == 200
+    assert len(r_drv.json()["drivers"]) == 3
+    assert "drivers:7953" in calls
+
+
+def test_precomputed_bundles_integrity_and_no_telemetry_bloat():
+    import gzip
+    import json
+    from src.app import CACHE_SCHEMA_VERSION, DEFAULT_PRECOMPUTED_DIR
+
+    cat_path = DEFAULT_PRECOMPUTED_DIR / "catalogs.json.gz"
+    drv_path = DEFAULT_PRECOMPUTED_DIR / "drivers.json.gz"
+    assert cat_path.is_file() and drv_path.is_file()
+
+    cat_raw = gzip.decompress(cat_path.read_bytes()).decode("utf-8")
+    drv_raw = gzip.decompress(drv_path.read_bytes()).decode("utf-8")
+    cat_data = json.loads(cat_raw)
+    drv_data = json.loads(drv_raw)
+
+    assert cat_data["schema_version"] == CACHE_SCHEMA_VERSION
+    assert drv_data["schema_version"] == CACHE_SCHEMA_VERSION
+    assert cat_data.get("generated_at") and drv_data.get("generated_at")
+    assert {"2023", "2024", "2025", "2026"}.issubset(set(cat_data["years"].keys()))
+    assert len(drv_data["sessions"]) >= 475
+
+    # Ensure no telemetry / location / replay payloads leaked into bundles
+    for forbidden in ('"car_data"', '"samples"', '"speed"', '"throttle"', '"brake"', '"rpm"', '"laps"'):
+        assert forbidden not in cat_raw
+        assert forbidden not in drv_raw
 
 
 
