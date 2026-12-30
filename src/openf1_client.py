@@ -29,6 +29,17 @@ def _is_default_repo_cache(cache_dir: str | Path) -> bool:
         return candidate == _REPO_DEFAULT_CACHE_DIR
 
 
+class _InFlightRequest:
+    """Transient single-flight coordination slot for one uncached OpenF1 key."""
+
+    __slots__ = ("event", "data", "error")
+
+    def __init__(self) -> None:
+        self.event = threading.Event()
+        self.data: list[dict[str, Any]] | None = None
+        self.error: BaseException | None = None
+
+
 class OpenF1Client:
     """Client for the public OpenF1 REST API (v1)."""
 
@@ -60,6 +71,8 @@ class OpenF1Client:
         self.min_delay_s = min_delay_s
         self._last_request_ts = 0.0
         self._rate_lock = threading.Lock()
+        self._inflight_lock = threading.Lock()
+        self._inflight: dict[str, _InFlightRequest] = {}
         self._mem_cache: dict[str, list[dict[str, Any]]] = {}
         self._session_distance_cache: dict[int, int] = {}
         self.session = requests.Session()
@@ -125,61 +138,100 @@ class OpenF1Client:
                         break
                 else:
                     raise ValueError(f"Malformed OpenF1 filter expression: {flt!r}")
+        # Validate and build the request URL before claiming a single-flight slot.
         url = f"{base_url}?{'&'.join(query_parts)}" if query_parts else base_url
+
+        flight: _InFlightRequest | None = None
+        is_leader = False
+        if use_cache:
+            with self._inflight_lock:
+                # Re-check mem cache under lock to close the TOCTOU window after a leader finishes.
+                with self._rate_lock:
+                    cached = self._mem_cache.get(cache_file.name)
+                if cached is not None:
+                    return cached
+                existing = self._inflight.get(cache_file.name)
+                if existing is not None:
+                    flight = existing
+                else:
+                    flight = _InFlightRequest()
+                    self._inflight[cache_file.name] = flight
+                    is_leader = True
+            if not is_leader:
+                flight.event.wait()
+                if flight.error is not None:
+                    raise flight.error
+                return flight.data if flight.data is not None else []
 
         # Bounded retry budget so a single upstream call never hangs > 20s on serverless
         max_attempts = 3
-        for attempt in range(max_attempts):
-            with self._rate_lock:
-                now = time.monotonic()
-                next_allowed = max(now, self._last_request_ts + self.min_delay_s)
-                self._last_request_ts = next_allowed
-            wait_s = next_allowed - now
-            if wait_s > 0:
-                time.sleep(wait_s)
+        try:
+            for attempt in range(max_attempts):
+                with self._rate_lock:
+                    now = time.monotonic()
+                    next_allowed = max(now, self._last_request_ts + self.min_delay_s)
+                    self._last_request_ts = next_allowed
+                wait_s = next_allowed - now
+                if wait_s > 0:
+                    time.sleep(wait_s)
 
-            try:
-                resp = self.session.get(url, timeout=8)
-            except requests.Timeout:
-                if attempt + 1 < max_attempts:
-                    time.sleep(0.8 * (attempt + 1))
-                    continue
-                raise
+                try:
+                    resp = self.session.get(url, timeout=8)
+                except requests.Timeout:
+                    if attempt + 1 < max_attempts:
+                        time.sleep(0.8 * (attempt + 1))
+                        continue
+                    raise
 
-            if resp.status_code == 200:
-                data = resp.json()
-                if use_cache:
-                    with self._rate_lock:
-                        self._mem_cache[cache_file.name] = data
-                    try:
-                        cache_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
-                    except OSError:
-                        pass
-                return data
-            if resp.status_code == 404:
-                return []
-            if resp.status_code in (429, 500, 502, 503, 504):
-                if attempt + 1 < max_attempts:
-                    delay_s = 0.8 * (attempt + 1)
-                    if resp.status_code == 429:
-                        raw_retry = resp.headers.get("Retry-After") if getattr(resp, "headers", None) else None
-                        if raw_retry is not None:
-                            try:
-                                delay_s = max(delay_s, min(float(raw_retry), 4.0))
-                            except ValueError:
-                                pass
-                    with self._rate_lock:
-                        self._last_request_ts = max(
-                            self._last_request_ts, time.monotonic() + delay_s
-                        )
-                    time.sleep(delay_s)
-                    continue
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if use_cache:
+                        with self._rate_lock:
+                            self._mem_cache[cache_file.name] = data
+                        try:
+                            cache_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                        except OSError:
+                            pass
+                    if is_leader and flight is not None:
+                        flight.data = data
+                    return data
+                if resp.status_code == 404:
+                    if is_leader and flight is not None:
+                        flight.data = []
+                    return []
+                if resp.status_code in (429, 500, 502, 503, 504):
+                    if attempt + 1 < max_attempts:
+                        delay_s = 0.8 * (attempt + 1)
+                        if resp.status_code == 429:
+                            raw_retry = resp.headers.get("Retry-After") if getattr(resp, "headers", None) else None
+                            if raw_retry is not None:
+                                try:
+                                    delay_s = max(delay_s, min(float(raw_retry), 4.0))
+                                except ValueError:
+                                    pass
+                        with self._rate_lock:
+                            self._last_request_ts = max(
+                                self._last_request_ts, time.monotonic() + delay_s
+                            )
+                        time.sleep(delay_s)
+                        continue
+                    resp.raise_for_status()
+
                 resp.raise_for_status()
 
             resp.raise_for_status()
-
-        resp.raise_for_status()
-        return []
+            if is_leader and flight is not None:
+                flight.data = []
+            return []
+        except BaseException as exc:
+            if is_leader and flight is not None:
+                flight.error = exc
+            raise
+        finally:
+            if is_leader and flight is not None:
+                with self._inflight_lock:
+                    self._inflight.pop(cache_file.name, None)
+                flight.event.set()
 
     def get_meetings(self, year: int) -> list[dict[str, Any]]:
         return self.get("meetings", {"year": year})

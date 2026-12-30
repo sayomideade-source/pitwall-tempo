@@ -2162,6 +2162,251 @@ def test_path_traversal_and_extreme_floats_rejected():
         assert client.get(f"/api/sessions/7953/analysis?drivers=4,81&{q}").status_code == 422
 
 
+def test_rate_limit_isolates_distinct_ips_and_applies_security_headers():
+    client = TestClient(create_app(StubOpenF1Client()))
+    ip_a = {"X-Forwarded-For": "10.0.0.1"}
+    ip_b = {"X-Forwarded-For": "10.0.0.2"}
+
+    for _ in range(120):
+        res = client.get("/api/catalog?year=2023", headers=ip_a)
+        assert res.status_code == 200
+
+    blocked = client.get("/api/catalog?year=2023", headers=ip_a)
+    assert blocked.status_code == 429
+    assert "retry-after" in blocked.headers
+    assert blocked.headers.get("X-Frame-Options") == "DENY"
+    assert blocked.headers.get("X-Content-Type-Options") == "nosniff"
+    assert "default-src 'self'" in blocked.headers.get("Content-Security-Policy", "")
+    assert blocked.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
+    assert blocked.headers.get("Permissions-Policy") == "camera=(), microphone=(), geolocation=()"
+
+    # Distinct client IP is isolated and unaffected
+    other = client.get("/api/catalog?year=2023", headers=ip_b)
+    assert other.status_code == 200
+
+
+def test_openf1_client_cold_vs_warm_cache_call_count(tmp_path: Path):
+    from unittest.mock import MagicMock
+    from src.openf1_client import OpenF1Client
+
+    o1 = OpenF1Client(cache_dir=tmp_path, min_delay_s=0.0)
+    calls = 0
+
+    def fake_get(url, timeout=8):
+        nonlocal calls
+        calls += 1
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = [{"lap_number": 1, "lap_duration": 90.0}]
+        return resp
+
+    o1.session.get = fake_get  # type: ignore[assignment]
+    cold = o1.get("laps", {"session_key": 7953})
+    assert cold == [{"lap_number": 1, "lap_duration": 90.0}]
+    assert calls == 1
+
+    warm = o1.get("laps", {"session_key": 7953})
+    assert warm == cold
+    assert calls == 1
+
+
+def test_openf1_client_concurrent_same_key_single_flight_no_stampede(tmp_path: Path):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    import time
+    from unittest.mock import MagicMock
+    from src.openf1_client import OpenF1Client
+
+    o1 = OpenF1Client(cache_dir=tmp_path, min_delay_s=0.0)
+    lock = threading.Lock()
+    calls = 0
+    barrier = threading.Barrier(10)
+
+    def fake_get(url, timeout=8):
+        nonlocal calls
+        with lock:
+            calls += 1
+        time.sleep(0.08)
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = [{"session_key": 7953, "lap_number": 1}]
+        return resp
+
+    o1.session.get = fake_get  # type: ignore[assignment]
+
+    def worker(_):
+        barrier.wait(timeout=5)
+        return o1.get("laps", {"session_key": 7953})
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        results = list(pool.map(worker, range(10)))
+
+    assert all(r == [{"session_key": 7953, "lap_number": 1}] for r in results)
+    assert calls == 1, f"Expected single-flight 1 upstream call, got {calls} (stampede!)"
+
+
+def test_openf1_client_concurrent_different_keys_paced_by_min_delay(tmp_path: Path):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    import time
+    from unittest.mock import MagicMock
+    from src.openf1_client import OpenF1Client
+
+    min_delay = 0.05
+    o1 = OpenF1Client(cache_dir=tmp_path, min_delay_s=min_delay)
+    lock = threading.Lock()
+    timestamps: list[float] = []
+    barrier = threading.Barrier(4)
+
+    def fake_get(url, timeout=8):
+        with lock:
+            timestamps.append(time.monotonic())
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = [{"url": url}]
+        return resp
+
+    o1.session.get = fake_get  # type: ignore[assignment]
+
+    def worker(sess_key: int):
+        barrier.wait(timeout=5)
+        return o1.get("laps", {"session_key": sess_key})
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(worker, [1001, 1002, 1003, 1004]))
+
+    assert len(results) == 4
+    assert len(timestamps) == 4
+    timestamps.sort()
+    gaps = [timestamps[i] - timestamps[i - 1] for i in range(1, len(timestamps))]
+    assert all(g >= min_delay * 0.75 for g in gaps), f"Expected pacing >= {min_delay * 0.75:.4f}s, got {gaps}"
+
+
+def test_openf1_client_upstream_429_respects_retry_after_and_never_caches(tmp_path: Path):
+    import pytest
+    import requests as _req
+    import time
+    from unittest.mock import MagicMock
+    from src.openf1_client import OpenF1Client
+
+    # Case 1: transient 429 with Retry-After recovers on retry and then caches 200
+    o1 = OpenF1Client(cache_dir=tmp_path / "recover", min_delay_s=0.0)
+    calls = 0
+
+    def flaky_get(url, timeout=8):
+        nonlocal calls
+        calls += 1
+        resp = MagicMock()
+        if calls == 1:
+            resp.status_code = 429
+            resp.headers = {"Retry-After": "0.1"}
+            return resp
+        resp.status_code = 200
+        resp.json.return_value = [{"ok": True}]
+        return resp
+
+    o1.session.get = flaky_get  # type: ignore[assignment]
+    t0 = time.monotonic()
+    data = o1.get("laps", {"session_key": 7953})
+    elapsed = time.monotonic() - t0
+    assert data == [{"ok": True}]
+    assert calls == 2
+    assert elapsed >= 0.08
+    # Subsequent call hits cache
+    assert o1.get("laps", {"session_key": 7953}) == [{"ok": True}]
+    assert calls == 2
+
+    # Case 2: persistent 429 exhausts retries, raises 429 HTTPError, and never caches
+    o2 = OpenF1Client(cache_dir=tmp_path / "exhaust", min_delay_s=0.0)
+    exhaust_calls = 0
+
+    def always_429(url, timeout=8):
+        nonlocal exhaust_calls
+        exhaust_calls += 1
+        resp = MagicMock()
+        resp.status_code = 429
+        resp.headers = {"Retry-After": "0.01"}
+        http_err = _req.HTTPError("429 Too Many Requests", response=resp)
+        resp.raise_for_status.side_effect = http_err
+        return resp
+
+    o2.session.get = always_429  # type: ignore[assignment]
+    with pytest.raises(_req.HTTPError):
+        o2.get("laps", {"session_key": 7953})
+    assert exhaust_calls == 3
+
+    # Not cached: a fresh call tries upstream again
+    with pytest.raises(_req.HTTPError):
+        o2.get("laps", {"session_key": 7953})
+    assert exhaust_calls == 6
+
+    # Case 3: App maps exhausted upstream 429 cleanly with Retry-After and security headers
+    class RateLimitedStub(StubOpenF1Client):
+        def get_sessions_for_year(self, year: int):
+            resp = MagicMock()
+            resp.status_code = 429
+            resp.headers = {"Retry-After": "7"}
+            raise _req.HTTPError("429", response=resp)
+
+    r429 = TestClient(create_app(RateLimitedStub())).get("/api/catalog?year=2023")
+    assert r429.status_code == 429
+    assert r429.headers.get("Retry-After") == "7"
+    assert r429.headers.get("X-Frame-Options") == "DENY"
+    assert r429.headers.get("X-Content-Type-Options") == "nosniff"
+    assert "rate-limited" in r429.json()["detail"].lower()
+
+
+def test_openf1_client_timeout_and_concurrent_error_no_stampede_no_cache(tmp_path: Path):
+    from concurrent.futures import ThreadPoolExecutor
+    import pytest
+    import requests as _req
+    import threading
+    from unittest.mock import MagicMock
+    from src.openf1_client import OpenF1Client
+
+    o1 = OpenF1Client(cache_dir=tmp_path, min_delay_s=0.0)
+    lock = threading.Lock()
+    calls = 0
+    barrier = threading.Barrier(6)
+
+    def timeout_get(url, timeout=8):
+        nonlocal calls
+        with lock:
+            calls += 1
+        raise _req.Timeout("mock upstream timeout")
+
+    o1.session.get = timeout_get  # type: ignore[assignment]
+
+    def worker(_):
+        barrier.wait(timeout=5)
+        with pytest.raises(_req.Timeout):
+            o1.get("laps", {"session_key": 9999})
+        return True
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(worker, range(6)))
+
+    assert all(results)
+    assert calls == 3, f"Expected single-flight 3 timeout attempts, got {calls} (stampede!)"
+    assert not any(tmp_path.glob("*.json")), "Timeout error must never be written to disk cache"
+
+    # Subsequent call retries upstream (error was not cached)
+    with pytest.raises(_req.Timeout):
+        o1.get("laps", {"session_key": 9999})
+    assert calls == 6
+
+    # FastAPI maps Timeout to 504 with security headers
+    class TimeoutStub(StubOpenF1Client):
+        def get_sessions_for_year(self, year: int):
+            raise _req.Timeout("mock timeout")
+
+    r504 = TestClient(create_app(TimeoutStub())).get("/api/catalog?year=2023")
+    assert r504.status_code == 504
+    assert r504.headers.get("X-Frame-Options") == "DENY"
+    assert r504.headers.get("X-Content-Type-Options") == "nosniff"
+
+
+
 
 
 
