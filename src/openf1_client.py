@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import tempfile
 import threading
 import time
@@ -32,6 +33,20 @@ class OpenF1Client:
     """Client for the public OpenF1 REST API (v1)."""
 
     BASE_URL = "https://api.openf1.org/v1"
+    ALLOWED_ENDPOINTS = frozenset(
+        {
+            "meetings",
+            "sessions",
+            "drivers",
+            "stints",
+            "laps",
+            "race_control",
+            "pit",
+            "car_data",
+            "location",
+        }
+    )
+    _FILTER_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
     def __init__(self, cache_dir: str | Path = "data/cache", min_delay_s: float = 0.35) -> None:
         if os.environ.get("VERCEL") and _is_default_repo_cache(cache_dir):
@@ -74,6 +89,8 @@ class OpenF1Client:
         `raw_filters` (such as `date>=...` and `date<...`) are appended literally
         to the query string without percent-encoding `<`, `>`, or `=`.
         """
+        if endpoint not in self.ALLOWED_ENDPOINTS:
+            raise ValueError(f"Disallowed OpenF1 endpoint: {endpoint!r}")
         params = params or {}
         cleaned_filters = [f.strip() for f in (raw_filters or []) if f and f.strip()]
         cache_file = self._cache_path(endpoint, params, cleaned_filters or None)
@@ -101,10 +118,13 @@ class OpenF1Client:
                 for op in (">=", "<=", ">", "<", "="):
                     if op in flt:
                         key, val = flt.split(op, 1)
+                        key = key.strip()
+                        if not self._FILTER_KEY_RE.fullmatch(key):
+                            raise ValueError(f"Invalid OpenF1 filter key: {key!r}")
                         query_parts.append(f"{key}{op}{urllib.parse.quote(val, safe='')}")
                         break
                 else:
-                    query_parts.append(urllib.parse.quote(flt, safe=""))
+                    raise ValueError(f"Malformed OpenF1 filter expression: {flt!r}")
         url = f"{base_url}?{'&'.join(query_parts)}" if query_parts else base_url
 
         # Bounded retry budget so a single upstream call never hangs > 20s on serverless

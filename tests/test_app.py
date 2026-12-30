@@ -2058,6 +2058,111 @@ def test_replay_events_use_session_total_laps_for_early_retirement():
     ), f"Expected SC event on lap 35 to be retained beyond comparison_total_laps=10; got {events}"
 
 
+def test_version_endpoint_default_and_sanitized_env(monkeypatch):
+    for var in ("VERCEL_GIT_COMMIT_SHA", "GIT_COMMIT_SHA", "RENDER_GIT_COMMIT", "VERCEL_ENV"):
+        monkeypatch.delenv(var, raising=False)
+
+    client = TestClient(create_app(StubOpenF1Client()))
+    res = client.get("/api/version")
+    assert res.status_code == 200
+    assert res.json() == {"service": "pitwall-tempo", "commit": "unknown", "env": "local"}
+    assert res.headers.get("Cache-Control") == "no-store"
+    assert res.headers.get("CDN-Cache-Control") == "no-store"
+    assert res.headers.get("Vercel-CDN-Cache-Control") == "no-store"
+
+    # Valid Vercel env values
+    monkeypatch.setenv("VERCEL_GIT_COMMIT_SHA", "41AD321ABCDEF0123456789abcdef01234567890")
+    monkeypatch.setenv("VERCEL_ENV", "production")
+    res_prod = TestClient(create_app(StubOpenF1Client())).get("/api/version")
+    assert res_prod.status_code == 200
+    assert res_prod.json() == {
+        "service": "pitwall-tempo",
+        "commit": "41ad321abcdef0123456789abcdef01234567890",
+        "env": "production",
+    }
+
+    # Invalid / injected SHA and unknown env fall back safely
+    monkeypatch.setenv("VERCEL_GIT_COMMIT_SHA", "../../etc/passwd;rm")
+    monkeypatch.setenv("VERCEL_ENV", "staging-secret-host")
+    res_bad = TestClient(create_app(StubOpenF1Client())).get("/api/version")
+    assert res_bad.status_code == 200
+    assert res_bad.json() == {"service": "pitwall-tempo", "commit": "unknown", "env": "local"}
+
+
+def test_security_headers_include_x_frame_options_and_apply_on_429():
+    client = TestClient(create_app(StubOpenF1Client()))
+    home = client.get("/")
+    assert home.status_code == 200
+    assert home.headers.get("X-Frame-Options") == "DENY"
+
+    cat = client.get("/api/catalog?year=2023")
+    assert cat.status_code == 200
+    assert cat.headers.get("X-Frame-Options") == "DENY"
+
+    for _ in range(119):
+        assert client.get("/api/catalog?year=2023").status_code == 200
+    blocked = client.get("/api/catalog?year=2023")
+    assert blocked.status_code == 429
+    assert blocked.headers.get("X-Frame-Options") == "DENY"
+    assert blocked.headers.get("X-Content-Type-Options") == "nosniff"
+    assert "default-src 'self'" in blocked.headers.get("Content-Security-Policy", "")
+    assert blocked.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
+    assert blocked.headers.get("Permissions-Policy") == "camera=(), microphone=(), geolocation=()"
+
+
+def test_input_validation_upper_bounds_and_string_limits():
+    client = TestClient(create_app(StubOpenF1Client()))
+    assert client.get("/api/sessions/1000000000000/drivers").status_code == 422
+    assert client.get(f"/api/catalog?year=2023&match_event={'a' * 121}").status_code == 422
+    assert client.get(f"/api/catalog?year=2023&match_session={'b' * 121}").status_code == 422
+    assert client.get(f"/api/sessions/7953/analysis?drivers={'1,' * 80}1").status_code == 422
+    assert client.get(f"/api/sessions/7953/telemetry?laps={'1:1,' * 40}1:1").status_code == 422
+
+
+def test_openf1_client_rejects_disallowed_endpoint_and_bad_filter_key(tmp_path: Path):
+    import pytest
+    from src.openf1_client import OpenF1Client
+
+    o1 = OpenF1Client(cache_dir=tmp_path, min_delay_s=0.0)
+    with pytest.raises(ValueError):
+        o1.get("../etc/passwd")
+    with pytest.raises(ValueError):
+        o1.get("sessions/../../evil")
+    with pytest.raises(ValueError):
+        o1.get("sessions", raw_filters=["foo&evil=1"])
+
+
+def test_error_responses_do_not_leak_internals():
+    import requests as _req
+
+    class FailingClient(StubOpenF1Client):
+        def get_sessions_for_year(self, year: int):
+            raise _req.RequestException("upstream C:\\secret\\path token=xyz")
+
+    class TimeoutClient(StubOpenF1Client):
+        def get_sessions_for_year(self, year: int):
+            raise _req.Timeout("connect timeout to internal-host:8443")
+
+    r502 = TestClient(create_app(FailingClient())).get("/api/catalog?year=2023")
+    assert r502.status_code == 502
+    assert r502.json() == {"detail": "Upstream data source unavailable"}
+    assert "secret" not in r502.text and "token=" not in r502.text
+
+    r504 = TestClient(create_app(TimeoutClient())).get("/api/catalog?year=2023")
+    assert r504.status_code == 504
+    assert r504.json() == {"detail": "Upstream data source timed out — please retry"}
+    assert "internal-host" not in r504.text
+
+
+def test_path_traversal_and_extreme_floats_rejected():
+    client = TestClient(create_app(StubOpenF1Client()))
+    for p in ["/static/../src/app.py", "/static/%2e%2e/src/app.py", "/static/..%2fsrc%2fapp.py"]:
+        assert client.get(p).status_code == 404
+    for q in ["fuel_effect=nan", "fuel_effect=inf", "iqr_k=nan", "iqr_k=inf", "pit_loss=-1"]:
+        assert client.get(f"/api/sessions/7953/analysis?drivers=4,81&{q}").status_code == 422
+
+
+
 
 
 

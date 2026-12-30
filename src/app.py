@@ -816,6 +816,30 @@ def _compute_fastest_clean_summary(
     return entries, headline
 
 
+_ALLOWED_DEPLOY_ENVS = frozenset({"production", "preview", "development"})
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+_MAX_SESSION_KEY = 999_999_999
+
+
+def _resolve_deployment_identity() -> dict[str, str]:
+    """Return sanitized deployment identity metadata with no secrets, paths, or hostnames."""
+    commit = "unknown"
+    for env_var in ("VERCEL_GIT_COMMIT_SHA", "GIT_COMMIT_SHA", "RENDER_GIT_COMMIT"):
+        raw = (os.environ.get(env_var) or "").strip()
+        if raw and _COMMIT_SHA_RE.fullmatch(raw):
+            commit = raw.lower()
+            break
+
+    raw_env = (os.environ.get("VERCEL_ENV") or "").strip().lower()
+    deploy_env = raw_env if raw_env in _ALLOWED_DEPLOY_ENVS else "local"
+
+    return {
+        "service": "pitwall-tempo",
+        "commit": commit,
+        "env": deploy_env,
+    }
+
+
 def create_app(
     client: OpenF1Client | None = None,
     web_dir: Path | str | None = None,
@@ -838,6 +862,19 @@ def create_app(
     rate_limit_window_s = 60.0
     rate_buckets: dict[str, list[float]] = {}
 
+    csp_header = (
+        "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
+        "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+    )
+
+    def _apply_security_headers(resp: Any) -> None:
+        resp.headers["Content-Security-Policy"] = csp_header
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["X-Frame-Options"] = "DENY"
+        resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+
     @application.middleware("http")
     async def add_security_headers(request: Request, call_next):
         if request.url.path.startswith("/api/"):
@@ -847,6 +884,10 @@ def create_app(
             )
             now = time.monotonic()
             cutoff = now - rate_limit_window_s
+            if len(rate_buckets) > 1000:
+                stale_ips = [ip for ip, ts_list in rate_buckets.items() if not any(t > cutoff for t in ts_list)]
+                for ip in stale_ips:
+                    rate_buckets.pop(ip, None)
             hits = [t for t in rate_buckets.get(client_ip, []) if t > cutoff]
             if len(hits) >= rate_limit_max:
                 rate_buckets[client_ip] = hits
@@ -856,20 +897,13 @@ def create_app(
                     content={"detail": "Rate limit exceeded. Please wait before retrying."},
                     headers={"Retry-After": str(retry_after)},
                 )
-                resp_429.headers["X-Content-Type-Options"] = "nosniff"
+                _apply_security_headers(resp_429)
                 return resp_429
             hits.append(now)
             rate_buckets[client_ip] = hits
 
         response = await call_next(request)
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; "
-            "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
-            "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
-        )
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        _apply_security_headers(response)
         req_path = request.url.path
         if req_path == "/" or req_path.endswith(".html") or req_path.endswith(".js") or req_path.endswith(".css"):
             response.headers["Cache-Control"] = "no-cache"
@@ -900,11 +934,24 @@ def create_app(
         "Vercel-CDN-Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
     }
 
+    no_store_headers = {
+        "Cache-Control": "no-store",
+        "CDN-Cache-Control": "no-store",
+        "Vercel-CDN-Cache-Control": "no-store",
+    }
+
+    @application.get("/api/version")
+    def get_version() -> JSONResponse:
+        return JSONResponse(
+            content=_resolve_deployment_identity(),
+            headers=no_store_headers,
+        )
+
     @application.get("/api/catalog")
     def get_catalog(
         year: int = Query(2023, ge=2023, le=2030),
-        match_event: str | None = Query(None, description="Optional event_slug/country/circuit to preserve across seasons"),
-        match_session: str | None = Query(None, description="Optional session_slug/name/type to preserve across seasons"),
+        match_event: str | None = Query(None, max_length=120, description="Optional event_slug/country/circuit to preserve across seasons"),
+        match_session: str | None = Query(None, max_length=120, description="Optional session_slug/name/type to preserve across seasons"),
     ) -> JSONResponse:
         sessions = api_client.get_sessions_for_year(year) or []
         meetings: dict[int, dict[str, Any]] = {}
@@ -1064,7 +1111,7 @@ def create_app(
         )
 
     @application.get("/api/sessions/{session_key}/drivers")
-    def get_session_drivers(session_key: int = PathParam(..., ge=1)) -> JSONResponse:
+    def get_session_drivers(session_key: int = PathParam(..., ge=1, le=_MAX_SESSION_KEY)) -> JSONResponse:
         drivers = _build_session_drivers(api_client, session_key)
         return JSONResponse(
             content=sanitize_records({"session_key": int(session_key), "drivers": drivers}),
@@ -1073,7 +1120,7 @@ def create_app(
 
     @application.get("/api/sessions/{session_key}/top-drivers")
     def get_session_top_drivers(
-        session_key: int = PathParam(..., ge=1),
+        session_key: int = PathParam(..., ge=1, le=_MAX_SESSION_KEY),
         limit: int = Query(2, ge=1, le=6),
     ) -> JSONResponse:
         top_drivers = _compute_top_drivers(api_client, session_key, limit=limit)
@@ -1090,8 +1137,8 @@ def create_app(
 
     @application.get("/api/sessions/{session_key}/analysis")
     def get_session_analysis(
-        session_key: int = PathParam(..., ge=1),
-        drivers: str | None = Query(None, description="Comma-separated driver numbers, e.g. 14,55"),
+        session_key: int = PathParam(..., ge=1, le=_MAX_SESSION_KEY),
+        drivers: str | None = Query(None, max_length=128, description="Comma-separated driver numbers, e.g. 14,55"),
         fuel_effect: float = Query(0.06, ge=0.0, le=0.5),
         iqr_k: float = Query(1.5, gt=0.0, le=10.0),
         pit_loss: float = Query(23.0, ge=0.0, le=120.0),
@@ -1300,8 +1347,8 @@ def create_app(
 
     @application.get("/api/sessions/{session_key}/telemetry")
     def get_session_telemetry(
-        session_key: int = PathParam(..., ge=1),
-        laps: str = Query(..., description="Comma-separated driver:lap pairs, e.g. 14:36,55:37"),
+        session_key: int = PathParam(..., ge=1, le=_MAX_SESSION_KEY),
+        laps: str = Query(..., max_length=128, description="Comma-separated driver:lap pairs, e.g. 14:36,55:37"),
     ) -> JSONResponse:
         lap_pairs = _parse_lap_pairs(laps)
         unique_drivers = {drv_num for drv_num, _ in lap_pairs}
@@ -1460,8 +1507,8 @@ def create_app(
 
     @application.get("/api/sessions/{session_key}/lap-index")
     def get_session_lap_index(
-        session_key: int = PathParam(..., ge=1),
-        drivers: str | None = Query(None, description="Comma-separated driver numbers (max 2), e.g. 14,55"),
+        session_key: int = PathParam(..., ge=1, le=_MAX_SESSION_KEY),
+        drivers: str | None = Query(None, max_length=128, description="Comma-separated driver numbers (max 2), e.g. 14,55"),
     ) -> JSONResponse:
         roster = _build_session_drivers(api_client, session_key)
         roster_by_num = {int(d["driver_number"]): d for d in roster}
@@ -1621,8 +1668,8 @@ def create_app(
 
     @application.get("/api/sessions/{session_key}/lap-replay")
     def get_session_lap_replay(
-        session_key: int = PathParam(..., ge=1),
-        drivers: str | None = Query(None, description="Comma-separated driver numbers (max 2), e.g. 14,55"),
+        session_key: int = PathParam(..., ge=1, le=_MAX_SESSION_KEY),
+        drivers: str | None = Query(None, max_length=128, description="Comma-separated driver numbers (max 2), e.g. 14,55"),
         lap: int = Query(..., ge=1, le=500, description="Lap number to replay"),
     ) -> JSONResponse:
         roster = _build_session_drivers(api_client, session_key)
