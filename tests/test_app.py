@@ -414,7 +414,9 @@ def test_security_headers_and_cache_control():
     assert res.headers.get("X-Content-Type-Options") == "nosniff"
     assert res.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
     assert res.headers.get("Permissions-Policy") == "camera=(), microphone=(), geolocation=()"
-    assert res.headers.get("Cache-Control") == "public, s-maxage=3600, stale-while-revalidate=86400"
+    assert res.headers.get("Cache-Control") == "public, max-age=300, s-maxage=3600"
+    assert res.headers.get("CDN-Cache-Control") == "public, s-maxage=3600, stale-while-revalidate=86400"
+    assert res.headers.get("Vercel-CDN-Cache-Control") == "public, s-maxage=3600, stale-while-revalidate=86400"
 
 
 def test_docs_disabled_when_vercel_set(monkeypatch):
@@ -514,7 +516,7 @@ def test_seo_favicon_robots_sitemap_and_catalog_cache():
 
     cat = client.get("/api/catalog?year=2023")
     assert cat.status_code == 200
-    assert cat.headers.get("cache-control") == "public, s-maxage=3600, stale-while-revalidate=86400"
+    assert cat.headers.get("cache-control") == "public, max-age=300, s-maxage=3600"
 
 
 def test_api_rate_limit_returns_429():
@@ -808,7 +810,7 @@ def test_lap_index_contract_durations_flags_missing_and_guards():
     client = TestClient(create_app(IndexStub()))
     res = client.get("/api/sessions/7953/lap-index?drivers=4,81")
     assert res.status_code == 200
-    assert res.headers.get("cache-control") == "public, s-maxage=3600, stale-while-revalidate=86400"
+    assert res.headers.get("cache-control") == "public, max-age=300, s-maxage=3600"
     body = res.json()
     assert body["total_laps"] == 11
     assert body["session_type"] == "Race"
@@ -1930,7 +1932,9 @@ def test_p3_static_asset_cache_headers():
 
     api = client.get("/api/catalog?year=2023")
     assert api.status_code == 200
-    assert api.headers.get("Cache-Control") == "public, s-maxage=3600, stale-while-revalidate=86400"
+    assert api.headers.get("Cache-Control") == "public, max-age=300, s-maxage=3600"
+    assert api.headers.get("CDN-Cache-Control") == "public, s-maxage=3600, stale-while-revalidate=86400"
+    assert api.headers.get("Vercel-CDN-Cache-Control") == "public, s-maxage=3600, stale-while-revalidate=86400"
 
     for misc in ("/favicon.ico", "/robots.txt", "/sitemap.xml"):
         assert client.get(misc).status_code == 200
