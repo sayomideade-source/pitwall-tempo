@@ -449,6 +449,7 @@ export class SimViewController {
     this.fallbackEl = document.getElementById('sim-webgl-fallback');
     this.emptyOverlayEl = document.getElementById('sim-empty-overlay');
     this.subtitleEl = document.getElementById('sim-subtitle');
+    this.explainerEl = this.workspace?.querySelector('.sim-explainer') || null;
     this.lapReadout = document.getElementById('sim-lap-readout');
     this.gapReadout = document.getElementById('sim-gap-readout');
     this.tagEls = [
@@ -471,6 +472,8 @@ export class SimViewController {
 
     this.replayMode = store.state.simMode === 'fastest' ? 'fastest' : 'lap'; // 'lap' | 'fastest'
     this.syncMode = store.state.simSync === 'ghost' ? 'ghost' : 'race'; // 'race' | 'ghost'
+    this._preferredRaceSyncMode = 'race';
+    this._sessionLoadError = null;
     let savedCont = null;
     try {
       savedCont = window.localStorage?.getItem('pitwall_sim_continuous');
@@ -1131,9 +1134,13 @@ export class SimViewController {
   setSyncMode(mode) {
     if (!['race', 'ghost'].includes(mode)) return;
     if (mode === 'race' && this._isNonRaceSession()) return;
+    if (!this._isNonRaceSession()) {
+      this._preferredRaceSyncMode = mode;
+    }
     if (this.syncMode === mode) return;
     this.syncMode = mode;
     this._syncToggleButtons();
+    if (this.thSyncBtn) this.thSyncBtn.textContent = mode === 'race' ? 'Race Clock' : 'Ghost Start';
     store.update({ simSync: mode }, { syncUrl: store.state.viewMode === 'sim', notify: false });
     this.elapsedSec = 0;
     this.pause();
@@ -1902,14 +1909,7 @@ export class SimViewController {
   }
 
   _updateLapDropdown() {
-    if (!this.lapSelect) return;
     const total = Math.max(1, this.totalLaps || 1);
-    if (this.lapSelect.options.length !== total) {
-      this.lapSelect.innerHTML = Array.from({ length: total }, (_, i) => {
-        const l = i + 1;
-        return `<option value="${l}">Lap ${l}</option>`;
-      }).join('');
-    }
     const hasLoadedTotals = Boolean(
       Number(store.state.analysis?.total_laps) > 0
       || Number(store.state.analysis?.comparison_total_laps) > 0
@@ -1917,7 +1917,18 @@ export class SimViewController {
       || Number(this._session?.totalLaps) > 0
     );
     if (hasLoadedTotals) {
-      this.selectedLap = Math.max(1, Math.min(total, this.selectedLap));
+      const clamped = Math.max(1, Math.min(total, this.selectedLap));
+      if (clamped !== this.selectedLap || Number(store.state.simLap) !== clamped) {
+        this.selectedLap = clamped;
+        store.update({ simLap: clamped }, { syncUrl: store.state.viewMode === 'sim', notify: false });
+      }
+    }
+    if (!this.lapSelect) return;
+    if (this.lapSelect.options.length !== total) {
+      this.lapSelect.innerHTML = Array.from({ length: total }, (_, i) => {
+        const l = i + 1;
+        return `<option value="${l}">Lap ${l}</option>`;
+      }).join('');
     }
     this.lapSelect.value = String(this.selectedLap);
     if (this.lapWrap) {
@@ -1925,9 +1936,19 @@ export class SimViewController {
     }
   }
 
+  _updateExplainer() {
+    if (!this.explainerEl) return;
+    if (this._isNonRaceSession()) {
+      this.explainerEl.innerHTML = 'Compare two drivers side-by-side in 3D: <strong>Ghost Start</strong> aligns both flying laps at the line. <strong>Race Clock</strong> is unavailable in non-race sessions.';
+    } else {
+      this.explainerEl.innerHTML = 'Compare two drivers side-by-side in 3D: <strong>Ghost Start</strong> aligns both cars at the line, while <strong>Race Clock</strong> shows their true on-track gap.';
+    }
+  }
+
   _setControlsEnabled(enabled) {
     const isLap = this.replayMode === 'lap';
     const isNonRace = this._isNonRaceSession();
+    this._updateExplainer();
     const hasSamples = Boolean(
       this._session && this._session.drivers.some((d) => d.samples.length >= 2),
     );
@@ -1969,7 +1990,30 @@ export class SimViewController {
     if (this.lapNextBtn) this.lapNextBtn.disabled = !effectiveEnabled || !isLap || this.selectedLap >= this.totalLaps;
   }
 
+  showLoadError(message) {
+    const msg = message || 'Failed to load session drivers';
+    this._sessionLoadError = msg;
+    this._fetchAbort?.abort();
+    this._loadingLap = false;
+    this._fetchError = null;
+    this._session = null;
+    this.pause({ skipDraw: true });
+    this._clearSimCardReadouts();
+    if (this.subtitleEl) this.subtitleEl.textContent = `${this._buildSessionSubtitle()} · Failed to load`;
+    if (this.emptyOverlayEl) {
+      this.emptyOverlayEl.textContent = `Failed to load — retry`;
+      this.emptyOverlayEl.classList.remove('hidden');
+    }
+    this._setControlsEnabled(false);
+    this._updateCanvasStatusOverlay();
+  }
+
+  clearLoadError() {
+    this._sessionLoadError = null;
+  }
+
   resetForSeasonSwitch(targetYear, statusText = 'Loading…') {
+    this._sessionLoadError = null;
     this._fetchAbort?.abort();
     this._prefetchAbort?.abort();
     this._lapIndexAbort?.abort();
@@ -2015,6 +2059,9 @@ export class SimViewController {
       const urlSync = store.state.simSync === 'ghost' ? 'ghost' : 'race';
       this.replayMode = urlMode;
       this.syncMode = urlSync;
+      if (!this._isNonRaceSession()) {
+        this._preferredRaceSyncMode = urlSync;
+      }
       const urlLap = Number(store.state.simLap);
       if (Number.isFinite(urlLap) && urlLap >= 1) {
         this.selectedLap = Math.round(urlLap);
@@ -2103,6 +2150,7 @@ export class SimViewController {
         if (this.syncMode !== 'ghost') {
           this.syncMode = 'ghost';
           this._syncToggleButtons();
+          if (this.thSyncBtn) this.thSyncBtn.textContent = 'Ghost Start';
         }
       } else {
         let savedCont = null;
@@ -2111,14 +2159,31 @@ export class SimViewController {
         } catch (_) {}
         this.continuous = savedCont === null ? true : savedCont === '1';
         this._syncContinuousButtons();
+        const restoreSync = this._preferredRaceSyncMode === 'ghost' ? 'ghost' : 'race';
+        if (this.syncMode !== restoreSync) {
+          this.syncMode = restoreSync;
+          this._syncToggleButtons();
+          if (this.thSyncBtn) this.thSyncBtn.textContent = restoreSync === 'race' ? 'Race Clock' : 'Ghost Start';
+          store.update({ simSync: restoreSync }, { syncUrl: store.state.viewMode === 'sim', notify: false });
+        }
       }
     }
+    this._updateExplainer();
 
     if (!this._hasValidRosterDrivers()) {
       this._updateLapDropdown();
+      if (this._sessionLoadError) {
+        if (this.subtitleEl) this.subtitleEl.textContent = `${this._buildSessionSubtitle()} · Failed to load`;
+        if (this.emptyOverlayEl) {
+          this.emptyOverlayEl.textContent = 'Failed to load — retry';
+          this.emptyOverlayEl.classList.remove('hidden');
+        }
+        return;
+      }
       this._renderEmptyState('Validating session drivers…');
       return;
     }
+    this._sessionLoadError = null;
 
     if (this.continuous && this.replayMode === 'lap' && !this._lapTimeline && !this._lapIndexAbort?.signal?.aborted) {
       this._loadLapIndex();

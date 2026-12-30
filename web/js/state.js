@@ -143,6 +143,8 @@ export class Store {
       telemetry: null,
       loadingAnalysis: false,
       loadingTelemetry: false,
+      loadError: null,
+      shareUnavailableReason: null,
       urlWarnings: [],
       explicitSessionFromUrl: false,
       explicitDriversFromUrl: false,

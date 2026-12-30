@@ -39,6 +39,22 @@ const setStatus = (t, on = false) => {
 };
 const showError = (m) => { if (els.errorBanner) { if (els.errorBannerText) els.errorBannerText.textContent = m || ''; else els.errorBanner.textContent = m || ''; els.errorBanner.classList.toggle('hidden', !m); } };
 const showNotice = (m) => { if (els.noticeBanner) { if (els.noticeBannerText) els.noticeBannerText.textContent = m || ''; else els.noticeBanner.textContent = m || ''; els.noticeBanner.classList.toggle('hidden', !m); } };
+function syncShareLinkAvailability() {
+  if (!els.shareLinkBtn) return;
+  const reason = store.state.shareUnavailableReason;
+  const unavailable = Boolean(reason);
+  els.shareLinkBtn.disabled = unavailable;
+  els.shareLinkBtn.setAttribute('aria-disabled', unavailable ? 'true' : 'false');
+  els.shareLinkBtn.title = unavailable ? String(reason) : 'Copy deep-linked URL';
+}
+function syncPlaybackSpeedAria(speed = store.state.playback?.speed || 1) {
+  const cur = Number(speed) || 1;
+  for (const b of els.speedBtns || []) {
+    const on = Number.parseFloat(b.dataset.speed) === cur;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+}
 const appendNotice = (m) => {
   if (!m) return;
   const cur = els.noticeBannerText?.textContent?.trim() || '';
@@ -1033,6 +1049,9 @@ async function loadSession(sessionKey, { autoTel = false } = {}) {
   }
   setStatus('Loading drivers…', true);
   showError('');
+  store.update({ loadError: null, shareUnavailableReason: null }, { syncUrl: false, notify: false });
+  syncShareLinkAvailability();
+  simCtrl?.clearLoadError();
   drawDrivers({ loading: true });
   try {
     const resp = await withTransientRetry(
@@ -1115,10 +1134,14 @@ async function loadSession(sessionKey, { autoTel = false } = {}) {
     }
   } catch (err) {
     if (mySeq !== sessionLoadSeq) return;
+    const msg = `Failed to load session ${sessionKey}: ${err.message}`;
     lastFailedRequest = { kind: 'session', sessionKey: targetKey, autoTel: Boolean(autoTel), year: store.state.year };
+    store.update({ loadError: msg, shareUnavailableReason: `Share link unavailable: ${msg}` }, { syncUrl: false, notify: false });
+    syncShareLinkAvailability();
+    simCtrl?.showLoadError(msg);
     drawDrivers({ loading: false });
     setStatus('Error', false);
-    showError(`Failed to load session ${sessionKey}: ${err.message}`);
+    showError(msg);
   }
   })();
   sessionInFlight = { sessionKey: targetKey, autoTel: Boolean(autoTel), promise: run };
@@ -1214,8 +1237,11 @@ async function loadYearCatalog(year, { preserve = true, isSeasonSwitch = false, 
       year: targetYear, catalog,
       meetingKey: picked?.meetingKey ?? null, sessionKey: picked?.sessionKey ?? null,
       explicitSessionFromUrl: false,
+      loadError: null,
+      shareUnavailableReason: null,
       ...(changed ? { driversRoster: [], analysis: null, telemetryLapIds: [], telemetry: null } : {}),
     }, { historyMode });
+    syncShareLinkAvailability();
     renderCatalogSelects();
     if (picked?.sessionKey) await loadSession(picked.sessionKey, { autoTel: !changed && store.state.telemetryLapIds.length > 0 });
     else {
@@ -1224,6 +1250,7 @@ async function loadYearCatalog(year, { preserve = true, isSeasonSwitch = false, 
     }
   } catch (err) {
     if (myCatalogSeq !== catalogLoadSeq) return;
+    const msg = `Failed to load ${targetYear} season catalog: ${err.message}`;
     lastFailedRequest = {
       kind: 'catalog',
       year: targetYear,
@@ -1231,13 +1258,20 @@ async function loadYearCatalog(year, { preserve = true, isSeasonSwitch = false, 
       isSeasonSwitch: Boolean(isSeasonSwitch),
       historyMode,
     };
+    store.update({
+      loadError: msg,
+      shareUnavailableReason: `Share link unavailable: failed to load ${targetYear} season catalog`,
+    }, { syncUrl: false, notify: false });
+    syncShareLinkAvailability();
+    if (els.eventSelect) els.eventSelect.innerHTML = '<option value="">Failed to load events</option>';
+    if (els.sessionSelect) els.sessionSelect.innerHTML = '<option value="">Unavailable</option>';
     if (isSeasonSwitch) {
       if (els.banner) els.banner.textContent = `${targetYear} Season • Failed to load`;
       simCtrl?.resetForSeasonSwitch(targetYear, 'Failed to load — retry');
     }
     drawDrivers({ loading: false });
     setStatus('Error', false);
-    showError(`Failed to load ${targetYear} season catalog: ${err.message}`);
+    showError(msg);
   }
   })();
   catalogInFlight = { year: targetYear, promise: run };
@@ -1275,7 +1309,13 @@ function bindEvents() {
     }
   });
   els.themeToggle?.addEventListener('click', () => { const n = store.state.theme === 'dark' ? 'light' : 'dark'; store.update({ theme: n }, { syncUrl: false }); applyTheme(n); });
-  els.shareLinkBtn?.addEventListener('click', () => copyShareLink(showToast));
+  els.shareLinkBtn?.addEventListener('click', () => {
+    if (store.state.shareUnavailableReason) {
+      showToast(store.state.shareUnavailableReason);
+      return;
+    }
+    copyShareLink(showToast);
+  });
   els.exportCsvBtn?.addEventListener('click', () => exportCleanedCsv(showToast));
   els.noticeDismissBtn?.addEventListener('click', () => {
     store.update({ urlWarnings: [] }, { syncUrl: false, notify: false });
@@ -1460,6 +1500,13 @@ function bindEvents() {
 
   bindMatrixEvents({ els, onToggleLap: (t) => telCtrl.toggleLap(t) });
   telCtrl.bindEvents();
+  for (const sBtn of els.speedBtns || []) {
+    sBtn.addEventListener('click', () => {
+      const spd = Number.parseFloat(sBtn.dataset.speed);
+      if (Number.isFinite(spd)) syncPlaybackSpeedAria(spd);
+    });
+  }
+  syncPlaybackSpeedAria(store.state.playback?.speed || 1);
   window.addEventListener('resize', () => {
     strategyCharts.resize(); telemetryCharts.resize(); trackMap.resize(); easyTrackMap.resize();
     const activeTab = els.viewTabs.find((b) => b.classList.contains('active'));

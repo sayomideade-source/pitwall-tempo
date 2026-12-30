@@ -8,7 +8,8 @@ import { escapeHtml } from './strategyView.js';
 import { TELEMETRY_CHANNELS, getThemePalette } from './charts.js';
 
 function resolveLapSectorBounds(lap, telemetry) {
-  const candidates = [lap?.sector_boundaries_pct, telemetry?.sector_boundaries_pct];
+  const hasOwnBounds = lap !== null && typeof lap === 'object' && Object.prototype.hasOwnProperty.call(lap, 'sector_boundaries_pct') && lap.sector_boundaries_pct !== undefined;
+  const candidates = hasOwnBounds ? [lap.sector_boundaries_pct] : [telemetry?.sector_boundaries_pct];
   for (const raw of candidates) {
     if (Array.isArray(raw) && raw.length === 2) {
       const b1 = Number(raw[0]);
