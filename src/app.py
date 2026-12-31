@@ -626,6 +626,127 @@ def _resolve_stint_for_lap(stints: list[dict[str, Any]], lap_number: int) -> dic
     return {"compound": None, "tyre_age": None, "is_pit_in": False, "is_pit_out": False}
 
 
+def _sanitize_replay_samples(samples: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
+    """Null out corrupted (0, 0) sentinel coordinates and frozen-GPS teleport prefixes.
+
+    Returns ``(sanitized_samples, had_missing_coords)``. Never fabricates coordinates.
+    """
+    if not samples:
+        return samples, True
+
+    out = [dict(s) for s in samples]
+    n = len(out)
+    has_real = any(
+        s.get("x") is not None
+        and s.get("y") is not None
+        and math.hypot(float(s["x"]), float(s["y"])) > 500.0
+        for s in out
+    )
+    if not has_real:
+        return out, True
+
+    masked = [False] * n
+    # 1. Mask (0, 0) sentinel points and adjacent interpolation bridges (> 600 raw units jump).
+    for i, s in enumerate(out):
+        if s.get("x") == 0.0 and s.get("y") == 0.0:
+            masked[i] = True
+    if any(masked):
+        changed = True
+        while changed:
+            changed = False
+            for i in range(n):
+                if masked[i] or out[i].get("x") is None or out[i].get("y") is None:
+                    continue
+                x, y = float(out[i]["x"]), float(out[i]["y"])
+                if i > 0 and masked[i - 1]:
+                    for j in range(i + 1, n):
+                        if out[j].get("x") is not None and out[j].get("y") is not None and not masked[j]:
+                            if math.hypot(float(out[j]["x"]) - x, float(out[j]["y"]) - y) > 600.0:
+                                masked[i] = True
+                                changed = True
+                            break
+                elif i + 1 < n and masked[i + 1]:
+                    for j in range(i - 1, -1, -1):
+                        if out[j].get("x") is not None and out[j].get("y") is not None and not masked[j]:
+                            if math.hypot(x - float(out[j]["x"]), y - float(out[j]["y"])) > 600.0:
+                                masked[i] = True
+                                changed = True
+                            break
+
+    # 2. Mask leading frozen-GPS-while-moving prefix followed by a teleport jump (> 1500 raw units).
+    first_valid = next(
+        (i for i in range(n) if not masked[i] and out[i].get("x") is not None and out[i].get("y") is not None),
+        None,
+    )
+    if first_valid is not None:
+        fx, fy = float(out[first_valid]["x"]), float(out[first_valid]["y"])
+        run_end = first_valid
+        max_spd = float(out[first_valid].get("speed") or 0.0)
+        while run_end + 1 < n:
+            nxt = out[run_end + 1]
+            if masked[run_end + 1] or nxt.get("x") is None or nxt.get("y") is None:
+                break
+            if math.hypot(float(nxt["x"]) - fx, float(nxt["y"]) - fy) <= 5.0:
+                run_end += 1
+                max_spd = max(max_spd, float(nxt.get("speed") or 0.0))
+            else:
+                break
+        if run_end > first_valid and max_spd >= 50.0:
+            # Look ahead up to 5 samples for a giant teleport (> 1500 raw units) onto the real circuit.
+            jump_target = None
+            for k in range(run_end + 1, min(n, run_end + 6)):
+                if masked[k] or out[k].get("x") is None or out[k].get("y") is None:
+                    continue
+                if math.hypot(float(out[k]["x"]) - fx, float(out[k]["y"]) - fy) > 1500.0:
+                    jump_target = k
+                else:
+                    continue
+                # Check if next valid sample after k is close to k (real track), not another bridge hop.
+                if k + 1 < n and not masked[k + 1] and out[k + 1].get("x") is not None and out[k + 1].get("y") is not None:
+                    step_after = math.hypot(
+                        float(out[k + 1]["x"]) - float(out[k]["x"]),
+                        float(out[k + 1]["y"]) - float(out[k]["y"]),
+                    )
+                    if step_after <= 1500.0:
+                        break
+            if jump_target is not None:
+                # Also drop a single interpolated entry-kink sample right at the teleport boundary
+                # when its outgoing step bends > ~32° (dot < 0.85) relative to the following track step.
+                while jump_target + 2 < n:
+                    a, b, c_pt = out[jump_target], out[jump_target + 1], out[jump_target + 2]
+                    if (
+                        masked[jump_target + 1]
+                        or masked[jump_target + 2]
+                        or None in (a.get("x"), a.get("y"), b.get("x"), b.get("y"), c_pt.get("x"), c_pt.get("y"))
+                    ):
+                        break
+                    dx1, dy1 = float(b["x"]) - float(a["x"]), float(b["y"]) - float(a["y"])
+                    dx2, dy2 = float(c_pt["x"]) - float(b["x"]), float(c_pt["y"]) - float(b["y"])
+                    d1, d2 = math.hypot(dx1, dy1), math.hypot(dx2, dy2)
+                    if d1 >= 30.0 and d2 >= 30.0 and ((dx1 * dx2 + dy1 * dy2) / (d1 * d2)) < 0.85:
+                        jump_target += 1
+                    else:
+                        break
+                for i in range(first_valid, jump_target):
+                    masked[i] = True
+
+    had_missing = False
+    valid_count = 0
+    for i, s in enumerate(out):
+        if masked[i]:
+            s["x"] = None
+            s["y"] = None
+            had_missing = True
+        elif s.get("x") is not None and s.get("y") is not None:
+            valid_count += 1
+        else:
+            had_missing = True
+
+    if valid_count < 2:
+        had_missing = True
+    return out, had_missing
+
+
 def _build_replay_events(
     driver_numbers: list[int],
     roster_by_num: dict[int, dict[str, Any]],
@@ -2046,6 +2167,11 @@ def create_app(
                             lap_duration_s=lap_time,
                             lap_start_iso=date_start_str,
                         )
+                        samples, had_sanitized_missing = _sanitize_replay_samples(samples)
+                        if had_sanitized_missing and sum(
+                            1 for pt in samples if pt.get("x") is not None and pt.get("y") is not None
+                        ) < 2:
+                            drv_missing = True
                     except ValueError:
                         samples = []
                         drv_missing = True

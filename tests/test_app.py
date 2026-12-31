@@ -2959,6 +2959,179 @@ console.log(JSON.stringify(out));
     assert data["lapped_label"] == "+1L (1 lap down vs VER L40)"
 
 
+def test_js_heading_tangent_ignores_submeter_gps_jitter():
+    """Sideways-heading regression (9189 Las Vegas, 9507 Miami): ignore sub-meter jitter at t=0."""
+    import json
+    import math
+    import subprocess
+
+    repo_root = Path(__file__).resolve().parents[1]
+    sim_replay_url = (repo_root / "web" / "js" / "simReplay.js").as_uri()
+    script = f"""
+import {{ computeSampleHeadingTangent }} from '{sim_replay_url}';
+
+// Las Vegas 2023 (9189) ALO exact head samples (sub-meter X-only creep at t=0.5s)
+const vegasAlo = [
+  {{ t: 0.0, x: 2071.0, y: -614.0, speed: 0.0 }},
+  {{ t: 0.25, x: 2071.0, y: -614.0, speed: 0.0 }},
+  {{ t: 0.5, x: 2071.92, y: -614.0, speed: 2.7 }},
+  {{ t: 0.75, x: 2075.1, y: -610.38, speed: 8.7 }},
+  {{ t: 1.0, x: 2083.82, y: -599.37, speed: 15.8 }},
+  {{ t: 1.25, x: 2095.14, y: -585.44, speed: 24.0 }},
+  {{ t: 1.5, x: 2105.53, y: -573.67, speed: 31.5 }},
+  {{ t: 1.75, x: 2121.64, y: -555.41, speed: 39.1 }},
+];
+// Miami 2024 (9507) SAI exact head samples (sub-meter X-only creep at t=0.25..0.5s)
+const miamiSai = [
+  {{ t: 0.0, x: 2680.0, y: -402.0, speed: 0.0 }},
+  {{ t: 0.25, x: 2680.07, y: -402.0, speed: 0.0 }},
+  {{ t: 0.5, x: 2680.9, y: -402.0, speed: 4.5 }},
+  {{ t: 0.75, x: 2690.46, y: -408.31, speed: 13.3 }},
+  {{ t: 1.0, x: 2697.77, y: -412.98, speed: 18.7 }},
+  {{ t: 1.25, x: 2709.3, y: -420.28, speed: 29.5 }},
+  {{ t: 1.5, x: 2730.21, y: -433.74, speed: 40.4 }},
+];
+console.log(JSON.stringify({{
+  vegas: computeSampleHeadingTangent(vegasAlo, 0.0, 0.1),
+  miami: computeSampleHeadingTangent(miamiSai, 0.0, 0.1),
+}}));
+"""
+    proc = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+    assert proc.returncode == 0, f"node failed: {proc.stderr}"
+    data = json.loads(proc.stdout)
+
+    def angle_err_deg(tan, dx_raw, dy_raw):
+        d = math.hypot(dx_raw, dy_raw)
+        tx, tz = dx_raw / d, -dy_raw / d
+        dot = max(-1.0, min(1.0, tan["x"] * tx + tan["z"] * tz))
+        return math.degrees(math.acos(dot))
+
+    # True launch vectors over 0..1.5s / 0..1.75s
+    assert angle_err_deg(data["vegas"], 2121.64 - 2071.0, -555.41 - (-614.0)) < 5.0
+    assert angle_err_deg(data["miami"], 2730.21 - 2680.0, -433.74 - (-402.0)) < 5.0
+
+
+def test_js_null_and_origin_sentinel_coords_not_coerced_to_zero():
+    """Off-track/missing-telemetry regression (11436, 9655, 11299): null coords must not become (0,0)."""
+    import json
+    import subprocess
+
+    repo_root = Path(__file__).resolve().parents[1]
+    sim_replay_url = (repo_root / "web" / "js" / "simReplay.js").as_uri()
+    script = f"""
+import {{ buildLapReplaySession }} from '{sim_replay_url}';
+
+const nullSession = buildLapReplaySession({{
+  lap: 1,
+  total_laps: 58,
+  session_type: 'Race',
+  grid_source: 'unavailable',
+  flags: {{ missing_telemetry: false }},
+  drivers: [
+    {{ code: 'ALO', number: 14, lap_time: 100, samples: [{{ t: 0, x: 102, y: 2040 }}, {{ t: 1, x: 122, y: 2041 }}] }},
+    {{ code: 'SAI', number: 55, lap_time: 100, samples: [{{ t: 0, x: null, y: null }}, {{ t: 1, x: null, y: null }}, {{ t: 2, x: null, y: null }}] }},
+  ],
+}});
+const originSession = buildLapReplaySession({{
+  lap: 1,
+  total_laps: 78,
+  session_type: 'Race',
+  grid_source: 'openf1_position',
+  flags: {{ missing_telemetry: false }},
+  drivers: [
+    {{ code: 'ALO', number: 14, lap_time: 97, samples: [
+      {{ t: 0, x: 0, y: 0 }}, {{ t: 0.25, x: 0, y: 0 }},
+      {{ t: 6.0, x: -7568.7, y: -6656.6 }}, {{ t: 6.25, x: -7572.1, y: -6652.0 }},
+    ] }},
+    {{ code: 'SAI', number: 55, lap_time: 93, samples: [
+      {{ t: 0, x: -7643.5, y: -6898.2 }}, {{ t: 0.25, x: -7640.0, y: -6890.0 }},
+    ] }},
+  ],
+}});
+console.log(JSON.stringify({{
+  nullSaiLen: nullSession.drivers[1].samples.length,
+  nullMissingFlag: nullSession.flags.missing_telemetry,
+  originAloLen: originSession.drivers[0].samples.length,
+  originAloFirstX: originSession.drivers[0].samples[0]?.x ?? null,
+}}));
+"""
+    proc = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+    assert proc.returncode == 0, f"node failed: {proc.stderr}"
+    data = json.loads(proc.stdout)
+    assert data["nullSaiLen"] == 0
+    assert data["nullMissingFlag"] is True
+    assert data["originAloLen"] == 2
+    assert data["originAloFirstX"] == -7568.7
+
+
+def test_sanitize_replay_samples_drops_origin_sentinels_and_frozen_teleports():
+    """Backend sanitization (11299 Monte Carlo, 11240 Shanghai Sprint): drop sentinel/bridge jumps."""
+    from src.app import _sanitize_replay_samples
+
+    # 11299-like: leading (0,0) sentinels + interpolated bridge points before real track
+    monaco_like = [
+        {"t": 0.0, "x": 0.0, "y": 0.0, "speed": 0.0},
+        {"t": 0.25, "x": 0.0, "y": 0.0, "speed": 6.7},
+        {"t": 0.5, "x": 0.0, "y": 0.0, "speed": 13.7},
+        {"t": 2.25, "x": -477.7, "y": -406.69, "speed": 43.4},
+        {"t": 2.5, "x": -6090.65, "y": -5185.26, "speed": 46.0},
+        {"t": 2.75, "x": -7667.76, "y": -6433.94, "speed": 50.0},
+        {"t": 3.0, "x": -7670.1, "y": -6428.0, "speed": 54.0},
+        {"t": 3.25, "x": -7673.2, "y": -6420.5, "speed": 58.0},
+    ]
+    cleaned_monaco, _ = _sanitize_replay_samples(monaco_like)
+    valid_monaco = [s for s in cleaned_monaco if s["x"] is not None and s["y"] is not None]
+    assert len(valid_monaco) == 3
+    assert valid_monaco[0]["x"] == -7667.76
+
+    # 11240-like: frozen coords while speed climbs > 50 km/h, then 7000-unit teleport onto circuit
+    # Includes an interpolated bridge sample (-3149.09, -2331.11) creating a ~49° kink into the straight.
+    shanghai_like = [
+        {"t": float(i) * 0.5, "x": -8325.0, "y": -7058.0, "speed": float(i * 25)}
+        for i in range(10)
+    ] + [
+        {"t": 5.0, "x": -6821.99, "y": -5685.38, "speed": 170.0},
+        {"t": 5.5, "x": -3149.09, "y": -2331.11, "speed": 175.0},
+        {"t": 5.75, "x": -3231.02, "y": -2269.04, "speed": 218.9},
+        {"t": 6.0, "x": -3566.45, "y": -2342.32, "speed": 200.8},
+        {"t": 6.25, "x": -3942.51, "y": -2423.52, "speed": 193.0},
+    ]
+    cleaned_shanghai, _ = _sanitize_replay_samples(shanghai_like)
+    valid_shanghai = [s for s in cleaned_shanghai if s["x"] is not None and s["y"] is not None]
+    assert len(valid_shanghai) == 3
+    assert valid_shanghai[0]["x"] == -3231.02
+
+
+def test_regression_version_and_ghost_start():
+    """Lock /api/version and Ghost Start +0.000s / Race Clock qualifying disabled."""
+    import json
+    import subprocess
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app())
+    r = client.get("/api/version")
+    assert r.status_code == 200
+    assert "commit" in r.json()
+
+    repo_root = Path(__file__).resolve().parents[1]
+    sim_replay_url = (repo_root / "web" / "js" / "simReplay.js").as_uri()
+    script = f"""
+import {{ computeDistanceGapSec, computeRaceClockOffsets }} from '{sim_replay_url}';
+const s = [{{ t: 0, x: 100, y: 100, distProgress: 0 }}, {{ t: 10, x: 200, y: 200, distProgress: 1 }}];
+const d = {{ samples: s }};
+console.log(JSON.stringify({{
+  ghostGap: computeDistanceGapSec(d, d, s[0], s[0], [0, 0], 0),
+  qualiRc: computeRaceClockOffsets({{ session_type: 'Qualifying', laps: [] }}, [14, 55], 1),
+}}));
+"""
+    proc = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+    assert proc.returncode == 0, f"node failed: {proc.stderr}"
+    out = json.loads(proc.stdout)
+    assert out["ghostGap"] == 0
+    assert out["qualiRc"]["supported"] is False
+
+
+
 
 
 

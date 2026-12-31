@@ -98,21 +98,36 @@ export async function fetchLapIndex(sessionKey, drivers, signal) {
  * Normalize a driver entry from GET /api/sessions/{session_key}/lap-replay.
  */
 function normalizeReplayDriver(raw, index) {
-  const samples = Array.isArray(raw?.samples)
+  const rawSamples = Array.isArray(raw?.samples)
     ? raw.samples
-        .map((s) => ({
-          t: Number(s.t),
-          x: Number(s.x),
-          y: Number(s.y),
-          speed: Number.isFinite(Number(s.speed)) ? Number(s.speed) : null,
-          throttle: Number.isFinite(Number(s.throttle)) ? Number(s.throttle) : null,
-          brake: Number.isFinite(Number(s.brake)) ? Number(s.brake) : null,
-          gear: Number.isFinite(Number(s.gear)) ? Number(s.gear) : null,
-          drs: Number.isFinite(Number(s.drs)) ? Number(s.drs) : null,
-        }))
-        .filter((s) => Number.isFinite(s.t) && Number.isFinite(s.x) && Number.isFinite(s.y))
+        .map((s) => {
+          if (s?.t === null || s?.t === undefined || s?.x === null || s?.x === undefined || s?.y === null || s?.y === undefined) {
+            return null;
+          }
+          const t = Number(s.t);
+          const x = Number(s.x);
+          const y = Number(s.y);
+          if (!Number.isFinite(t) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+          return {
+            t,
+            x,
+            y,
+            speed: s.speed !== null && s.speed !== undefined && Number.isFinite(Number(s.speed)) ? Number(s.speed) : null,
+            throttle: s.throttle !== null && s.throttle !== undefined && Number.isFinite(Number(s.throttle)) ? Number(s.throttle) : null,
+            brake: s.brake !== null && s.brake !== undefined && Number.isFinite(Number(s.brake)) ? Number(s.brake) : null,
+            gear: s.gear !== null && s.gear !== undefined && Number.isFinite(Number(s.gear)) ? Number(s.gear) : null,
+            drs: s.drs !== null && s.drs !== undefined && Number.isFinite(Number(s.drs)) ? Number(s.drs) : null,
+          };
+        })
+        .filter(Boolean)
         .sort((a, b) => a.t - b.t)
     : [];
+
+  // Drop (0, 0) OpenF1 sentinel coordinates when real non-zero track coordinates exist.
+  const hasRealCoords = rawSamples.some((s) => Math.hypot(s.x, s.y) > 500);
+  const samples = hasRealCoords
+    ? rawSamples.filter((s) => !(s.x === 0 && s.y === 0))
+    : rawSamples;
 
   const lastSampleT = samples.length > 0 ? samples[samples.length - 1].t : 0;
   const lapTimeRaw = Number(raw?.lap_time);
@@ -445,6 +460,70 @@ export function sampleDriverAtTime(samples, tSec) {
     progress,
     distProgress,
   };
+}
+
+/**
+ * Compute a stable unit heading tangent { x, z } in Three.js world axes (x, z = -y)
+ * at replay time `tSec`. Rejects sub-meter GPS quantization jitter (< `minRawDist`,
+ * default 30 raw units ~3m) by looking ahead along the lap (or backward at lap end).
+ */
+export function computeSampleHeadingTangent(
+  samples,
+  tSec,
+  maxT = null,
+  minRawDist = 30.0,
+) {
+  if (!Array.isArray(samples) || samples.length < 2) {
+    return { x: 0, z: 1 };
+  }
+  const tEnd = Number.isFinite(Number(maxT)) && Number(maxT) > 0
+    ? Number(maxT)
+    : samples[samples.length - 1].t;
+  const sBase = sampleDriverAtTime(samples, tSec);
+  const sPrev = sampleDriverAtTime(samples, Math.max(samples[0].t, tSec - 0.35));
+  const sNext = sampleDriverAtTime(samples, Math.min(tEnd, tSec + 0.35));
+
+  if (sPrev && sNext) {
+    const dx = sNext.x - sPrev.x;
+    const dy = sNext.y - sPrev.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist >= minRawDist) {
+      return { x: dx / dist, z: -dy / dist };
+    }
+  }
+
+  const baseX = sBase ? sBase.x : samples[0].x;
+  const baseY = sBase ? sBase.y : samples[0].y;
+  for (let i = 0; i < samples.length; i += 1) {
+    const sk = samples[i];
+    if (sk.t < tSec) continue;
+    const dx = sk.x - baseX;
+    const dy = sk.y - baseY;
+    const dist = Math.hypot(dx, dy);
+    if (dist >= minRawDist) {
+      return { x: dx / dist, z: -dy / dist };
+    }
+  }
+  for (let i = samples.length - 1; i >= 0; i -= 1) {
+    const sk = samples[i];
+    if (sk.t > tSec) continue;
+    const dx = baseX - sk.x;
+    const dy = baseY - sk.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist >= minRawDist) {
+      return { x: dx / dist, z: -dy / dist };
+    }
+  }
+  // Last-resort non-zero displacement if the entire lap moved less than minRawDist.
+  const first = samples[0];
+  const last = samples[samples.length - 1];
+  const dx = last.x - first.x;
+  const dy = last.y - first.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist > 1e-6) {
+    return { x: dx / dist, z: -dy / dist };
+  }
+  return { x: 0, z: 1 };
 }
 
 /**

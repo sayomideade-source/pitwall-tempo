@@ -13,6 +13,7 @@ import {
   buildLapIndexTimeline,
   computeRaceClockOffsets,
   computeDistanceGapSec,
+  computeSampleHeadingTangent,
   formatSimGapLabel,
   gridCorrectionBlendWeight,
   resolveStandingGridStartCorrection,
@@ -3409,42 +3410,8 @@ export class SimViewController {
       const sx = gridCorr && gridCorr.trailerIndex === idx ? samp.x + gridCorr.correctionRaw.x * gridW : samp.x;
       const sy = gridCorr && gridCorr.trailerIndex === idx ? samp.y + gridCorr.correctionRaw.y * gridW : samp.y;
       const w = this._toWorld(sx, sy);
-      const wBase = this._toWorld(samp.x, samp.y);
-      const sPrev = sampleDriverAtTime(drv.samples, Math.max(0, t - 0.35));
-      const sNext = sampleDriverAtTime(drv.samples, Math.min(drv.maxT, t + 0.35));
-      const wP = sPrev ? this._toWorld(sPrev.x, sPrev.y) : wBase;
-      const wN = sNext ? this._toWorld(sNext.x, sNext.y) : wBase;
-      const tan = new THREE.Vector3(wN.x - wP.x, 0, wN.z - wP.z);
-      if (tan.lengthSq() < 1e-6 && Array.isArray(drv.samples) && drv.samples.length > 1) {
-        // When stationary at t=0 (e.g. standing start before lights out), look forward
-        // along the lap for the actual launch heading instead of defaulting to (0, 0, 1).
-        for (let k = 0; k < drv.samples.length; k += 1) {
-          const sk = drv.samples[k];
-          if (sk.t < t) continue;
-          const wk = this._toWorld(sk.x, sk.y);
-          const dx = wk.x - wBase.x;
-          const dz = wk.z - wBase.z;
-          if (dx * dx + dz * dz >= 1.0) {
-            tan.set(dx, 0, dz);
-            break;
-          }
-        }
-        if (tan.lengthSq() < 1e-6) {
-          for (let k = drv.samples.length - 1; k >= 0; k -= 1) {
-            const sk = drv.samples[k];
-            if (sk.t > t) continue;
-            const wk = this._toWorld(sk.x, sk.y);
-            const dx = wBase.x - wk.x;
-            const dz = wBase.z - wk.z;
-            if (dx * dx + dz * dz >= 1.0) {
-              tan.set(dx, 0, dz);
-              break;
-            }
-          }
-        }
-      }
-      if (tan.lengthSq() < 1e-6) tan.set(0, 0, 1);
-      else tan.normalize();
+      const tUnit = computeSampleHeadingTangent(drv.samples, t, drv.maxT);
+      const tan = new THREE.Vector3(tUnit.x, 0, tUnit.z).normalize();
       return { pos: new THREE.Vector3(w.x, 0.05, w.z), tan };
     });
 
