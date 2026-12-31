@@ -47,6 +47,7 @@ DEFAULT_CACHE_DIR = REPO_ROOT / "data" / "cache"
 DEFAULT_PRECOMPUTED_DIR = REPO_ROOT / "data" / "precomputed"
 FALLBACK_TEAM_COLOUR = "#64748B"
 CACHE_SCHEMA_VERSION = "v1"
+REPLAY_SCHEMA_VERSION = "v2"
 RESPONSE_CACHE_MAX_ENTRIES = 128
 
 
@@ -1842,8 +1843,9 @@ def create_app(
     def get_session_lap_index(
         session_key: int = PathParam(..., ge=1, le=_MAX_SESSION_KEY),
         drivers: str | None = Query(None, max_length=128, description="Comma-separated driver numbers (max 2), e.g. 14,55"),
+        v: str | None = Query(None, max_length=16, description="Optional replay schema version for CDN cache keying"),
     ) -> JSONResponse:
-        cache_key = (CACHE_SCHEMA_VERSION, "lap-index", int(session_key), drivers or "")
+        cache_key = (REPLAY_SCHEMA_VERSION, "lap-index", int(session_key), drivers or "")
         cached = _response_cache_get(cache_key)
         if cached is not None:
             return JSONResponse(content=cached[0], headers=cached[1])
@@ -2002,7 +2004,7 @@ def create_app(
             "events": events,
         }
         sanitized = sanitize_records(payload)
-        headers = _cache_headers_for_session(session_meta)
+        headers = {**_cache_headers_for_session(session_meta), "X-Cache-Schema": REPLAY_SCHEMA_VERSION}
         _response_cache_put(cache_key, sanitized, headers)
         return JSONResponse(content=sanitized, headers=headers)
 
@@ -2011,8 +2013,9 @@ def create_app(
         session_key: int = PathParam(..., ge=1, le=_MAX_SESSION_KEY),
         drivers: str | None = Query(None, max_length=128, description="Comma-separated driver numbers (max 2), e.g. 14,55"),
         lap: int = Query(..., ge=1, le=500, description="Lap number to replay"),
+        v: str | None = Query(None, max_length=16, description="Optional replay schema version for CDN cache keying"),
     ) -> JSONResponse:
-        cache_key = (CACHE_SCHEMA_VERSION, "lap-replay", int(session_key), drivers or "", int(lap))
+        cache_key = (REPLAY_SCHEMA_VERSION, "lap-replay", int(session_key), drivers or "", int(lap))
         cached = _response_cache_get(cache_key)
         if cached is not None:
             return JSONResponse(content=cached[0], headers=cached[1])
@@ -2270,7 +2273,7 @@ def create_app(
             "drivers": driver_payloads,
         }
         sanitized = sanitize_records(payload)
-        headers = _cache_headers_for_session(session_meta)
+        headers = {**_cache_headers_for_session(session_meta), "X-Cache-Schema": REPLAY_SCHEMA_VERSION}
         _response_cache_put(cache_key, sanitized, headers)
         return JSONResponse(content=sanitized, headers=headers)
 

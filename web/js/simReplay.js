@@ -8,6 +8,8 @@ import { normalizeHexColor } from './state.js';
 
 const DEFAULT_DRIVER_COLORS = ['#22D3EE', '#F97316'];
 
+export const REPLAY_SCHEMA_VERSION = 'v2';
+
 async function _fetchJsonWithTimeoutRetry(url, { signal, timeoutMs = 15000, retries = 1 } = {}) {
   let lastErr = null;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
@@ -76,6 +78,7 @@ export async function fetchLapReplay(sessionKey, drivers, lap, signal) {
     drivers: drivers.join(','),
     lap: String(lap),
   });
+  params.set('v', REPLAY_SCHEMA_VERSION);
   const url = `/api/sessions/${encodeURIComponent(sessionKey)}/lap-replay?${params.toString()}`;
   return _fetchJsonWithTimeoutRetry(url, { signal, timeoutMs: 15000, retries: 1 });
 }
@@ -90,6 +93,7 @@ export async function fetchLapIndex(sessionKey, drivers, signal) {
   const params = new URLSearchParams({
     drivers: drivers.join(','),
   });
+  params.set('v', REPLAY_SCHEMA_VERSION);
   const url = `/api/sessions/${encodeURIComponent(sessionKey)}/lap-index?${params.toString()}`;
   return _fetchJsonWithTimeoutRetry(url, { signal, timeoutMs: 15000, retries: 1 });
 }

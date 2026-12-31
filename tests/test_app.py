@@ -3411,6 +3411,121 @@ console.log(JSON.stringify({{ gapVal, label }}));
     assert "Telemetry unavailable for Lap" in sim_view_src
 
 
+def test_replay_schema_version_busts_cdn_cache_and_keeps_precomputed_v1():
+    """REPLAY_SCHEMA_VERSION v2 busts Vercel Edge CDN cache for /lap-replay and /lap-index while keeping CACHE_SCHEMA_VERSION v1."""
+    import json
+    import subprocess
+    from src import app as app_mod
+
+    assert app_mod.CACHE_SCHEMA_VERSION == "v1"
+    assert app_mod.REPLAY_SCHEMA_VERSION == "v2"
+
+    repo_root = Path(__file__).resolve().parents[1]
+    sim_replay_url = (repo_root / "web" / "js" / "simReplay.js").as_uri()
+    script = f"""
+import {{ REPLAY_SCHEMA_VERSION, fetchLapReplay, fetchLapIndex }} from '{sim_replay_url}';
+const capturedUrls = [];
+globalThis.window = {{ setTimeout: () => 0, clearTimeout: () => {{}} }};
+globalThis.fetch = async (url) => {{
+  capturedUrls.push(String(url));
+  return {{ ok: true, json: async () => ({{}}) }};
+}};
+await fetchLapReplay(9864, [14, 55], 1);
+await fetchLapIndex(9864, [14, 55]);
+console.log(JSON.stringify({{ REPLAY_SCHEMA_VERSION, capturedUrls }}));
+"""
+    proc = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+    assert proc.returncode == 0, f"node failed: {proc.stderr}"
+    js = json.loads(proc.stdout)
+    assert js["REPLAY_SCHEMA_VERSION"] == app_mod.REPLAY_SCHEMA_VERSION
+    assert any("/lap-replay?" in u and "v=v2" in u for u in js["capturedUrls"])
+    assert any("/lap-index?" in u and "v=v2" in u for u in js["capturedUrls"])
+
+    # Verify /lap-replay and /lap-index return X-Cache-Schema: v2 on both MISS and HIT,
+    # and accept optional ?v=v2 cleanly (backward-compatible when omitted).
+    class _SchemaFakeClient:
+        def get_sessions(self, **kw):
+            return [{"session_key": 9864, "session_type": "Race", "session_name": "Sprint", "date_end": "2025-11-08T15:00:00+00:00"}]
+
+        def get_drivers(self, sk):
+            return [
+                {"driver_number": 14, "name_acronym": "ALO", "team_colour": "229971", "full_name": "ALO"},
+                {"driver_number": 55, "name_acronym": "SAI", "team_colour": "64C4FF", "full_name": "SAI"},
+            ]
+
+        def get_laps(self, sk, dn=None):
+            t0 = "2025-11-08T14:03:20.793000+00:00"
+            rows = [
+                {"driver_number": 14, "lap_number": 1, "date_start": t0, "lap_duration": 82.759, "is_pit_out_lap": False},
+                {"driver_number": 55, "lap_number": 1, "date_start": t0, "lap_duration": 96.583, "is_pit_out_lap": False},
+            ]
+            return rows if dn is None else [r for r in rows if r["driver_number"] == dn]
+
+        def get_stints(self, sk, dn=None):
+            return [{"driver_number": dn, "stint_number": 1, "lap_start": 1, "lap_end": 24, "compound": "SOFT", "tyre_age_at_start": 0}]
+
+        def get_pit(self, sk, dn=None):
+            return []
+
+        def get_race_control(self, sk):
+            return []
+
+        def get_positions(self, sk, date_lte=None):
+            return []
+
+        def get_car_data_window(self, sk, dn, ds, de):
+            t0 = "2025-11-08T14:03:20.793000+00:00"
+            t1 = "2025-11-08T14:03:21.793000+00:00"
+            v0 = 0.0 if dn == 14 else 59.0
+            return [
+                {"date": t0, "speed": v0, "throttle": 0, "brake": 0, "n_gear": 1, "drs": 0},
+                {"date": t1, "speed": v0 + 10.0, "throttle": 50, "brake": 0, "n_gear": 2, "drs": 0},
+            ]
+
+        def get_location_window(self, sk, dn, ds, de):
+            from datetime import datetime, timedelta
+            t0_dt = datetime.fromisoformat("2025-11-08T14:03:20.793000+00:00")
+            dur = 82.759 if dn == 14 else 96.583
+            x0, y0 = (-3662.0, -5320.0) if dn == 14 else (-3329.0, -5756.0)
+            return [
+                {"date": (t0_dt + timedelta(seconds=dur * k / 4.0)).isoformat(), "x": x0 + k * 400.0, "y": y0 - k * 300.0, "z": 0}
+                for k in range(5)
+            ]
+
+    client = TestClient(create_app(client=_SchemaFakeClient()))
+    for url in (
+        "/api/sessions/9864/lap-replay?drivers=14,55&lap=1&v=v2",
+        "/api/sessions/9864/lap-replay?drivers=14,55&lap=1&v=v2",
+        "/api/sessions/9864/lap-replay?drivers=14,55&lap=1",
+    ):
+        resp = client.get(url)
+        assert resp.status_code == 200
+        assert resp.headers.get("X-Cache-Schema") == "v2"
+        body = resp.json()
+        assert body["drivers"][1]["code"] == "SAI"
+        assert body["drivers"][1]["pit_lane_start"] is True
+
+    for idx_url in (
+        "/api/sessions/9864/lap-index?drivers=14,55&v=v2",
+        "/api/sessions/9864/lap-index?drivers=14,55&v=v2",
+    ):
+        idx_resp = client.get(idx_url)
+        assert idx_resp.status_code == 200
+        assert idx_resp.headers.get("X-Cache-Schema") == "v2"
+
+    # Cold open on precomputed catalogs/drivers still succeeds with 0 upstream calls
+    class _ZeroUpstreamClient:
+        def __getattr__(self, name):
+            raise AssertionError(f"Unexpected upstream call: {name}")
+
+    zero_client = TestClient(create_app(client=_ZeroUpstreamClient(), precomputed_dir=app_mod.DEFAULT_PRECOMPUTED_DIR))
+    cat_resp = zero_client.get("/api/catalog?year=2023")
+    drv_resp = zero_client.get("/api/sessions/7953/drivers")
+    assert cat_resp.status_code == 200
+    assert drv_resp.status_code == 200
+
+
+
 
 
 
