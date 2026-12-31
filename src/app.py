@@ -2179,6 +2179,7 @@ def create_app(
             if drv_missing or not samples:
                 any_missing_telemetry = True
 
+            is_pit_out_lap_flag = bool(lap_entry.get("is_pit_out_lap")) if lap_entry is not None else False
             driver_payloads.append(
                 {
                     "code": drv_meta["driver_code"],
@@ -2188,9 +2189,55 @@ def create_app(
                     "compound": stint_info["compound"],
                     "tyre_age": stint_info["tyre_age"],
                     "grid_pos": grid_pos_by_drv.get(int(drv_num)) if (is_race and lap == 1) else None,
+                    "pit_lane_start": is_pit_out_lap_flag if (is_race and lap == 1) else False,
                     "samples": samples,
                 }
             )
+
+        # Generic Lap 1 pit-lane start detection (e.g. Brazil 2025 Sprint 9864 SAI):
+        # if one driver is already moving at >= 20 km/h while the other is stationary (<= 5 km/h)
+        # and separated by > 100 raw units, flag the moving car as pit_lane_start without modifying
+        # coordinates, order, lap_time, or Laps 2+.
+        if is_race and lap == 1 and len(driver_payloads) >= 2:
+            for idx, drv in enumerate(driver_payloads):
+                if drv["pit_lane_start"]:
+                    continue
+                s_drv = drv["samples"]
+                if not s_drv:
+                    continue
+                spd_raw = s_drv[0].get("speed")
+                x_raw = s_drv[0].get("x")
+                y_raw = s_drv[0].get("y")
+                if spd_raw is None or x_raw is None or y_raw is None:
+                    continue
+                try:
+                    spd_drv = float(spd_raw)
+                    x_drv = float(x_raw)
+                    y_drv = float(y_raw)
+                except (TypeError, ValueError):
+                    continue
+                if spd_drv < 20.0:
+                    continue
+                for jdx, other in enumerate(driver_payloads):
+                    if jdx == idx:
+                        continue
+                    s_oth = other["samples"]
+                    if not s_oth:
+                        continue
+                    o_spd_raw = s_oth[0].get("speed")
+                    o_x_raw = s_oth[0].get("x")
+                    o_y_raw = s_oth[0].get("y")
+                    if o_spd_raw is None or o_x_raw is None or o_y_raw is None:
+                        continue
+                    try:
+                        o_spd = float(o_spd_raw)
+                        o_x = float(o_x_raw)
+                        o_y = float(o_y_raw)
+                    except (TypeError, ValueError):
+                        continue
+                    if o_spd <= 5.0 and math.hypot(x_drv - o_x, y_drv - o_y) > 100.0:
+                        drv["pit_lane_start"] = True
+                        break
 
         session_distance = _resolve_session_distance(api_client, session_key, is_race)
         lap_totals = resolve_lap_totals(

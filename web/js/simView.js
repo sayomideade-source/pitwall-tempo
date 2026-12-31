@@ -763,6 +763,8 @@ export class SimViewController {
         #sim-workspace .sim-status-pill.flag-vsc { border-color: #f97316; color: #fdba74; background: rgba(249, 115, 22, 0.16); }
         #sim-workspace .sim-status-pill.flag-del { border-color: #da291c; color: #fca5a5; background: rgba(218, 41, 28, 0.18); }
         #sim-workspace .sim-status-pill.flag-miss { border-color: #da291c; color: #ffffff; background: #da291c; }
+        #sim-workspace .sim-pit-start-pill { display: inline-block; margin-left: 6px; padding: 1px 6px; font-size: 9px; vertical-align: middle; }
+        #sim-workspace .sim-pit-start-pill.hidden { display: none; }
         [data-theme="light"] #sim-workspace .sim-status-pill.flag-pit { color: #0369a1; border-color: #0284c7; background: rgba(2, 132, 199, 0.12); }
         [data-theme="light"] #sim-workspace .sim-status-pill.flag-sc { color: #854d0e; border-color: #ca8a04; background: rgba(202, 138, 4, 0.14); }
         [data-theme="light"] #sim-workspace .sim-status-pill.flag-vsc { color: #9a3412; border-color: #ea580c; background: rgba(234, 88, 12, 0.14); }
@@ -1653,6 +1655,7 @@ export class SimViewController {
       if (els.lapTimeEl) els.lapTimeEl.textContent = 'Lap: —';
       if (els.dot) els.dot.style.background = '#64748b';
       if (els.name) els.name.textContent = `Driver ${idx + 1}`;
+      if (els.pitStartBadge) els.pitStartBadge.classList.add('hidden');
       if (els.sector) els.sector.textContent = '—';
       if (els.speed) els.speed.textContent = '—';
       if (els.gear) els.gear.textContent = '—';
@@ -1715,6 +1718,19 @@ export class SimViewController {
       }
       return;
     }
+    if (this._session && Array.isArray(this._session.drivers)) {
+      const hasAnySamples = this._session.drivers.some((d) => d.samples.length >= 2);
+      if (!hasAnySamples) {
+        this.thStatusEl.classList.remove('hidden');
+        this.thStatusEl.classList.add('is-error');
+        this.thSpinnerEl?.classList.add('hidden');
+        this.thRetryBtn?.classList.remove('hidden');
+        if (this.thStatusMsgEl) {
+          this.thStatusMsgEl.textContent = `Telemetry unavailable for Lap ${this.selectedLap} — try another lap, Fastest Clean, or Retry`;
+        }
+        return;
+      }
+    }
     this.thStatusEl.classList.add('hidden');
     this.thStatusEl.classList.remove('is-error');
   }
@@ -1723,12 +1739,15 @@ export class SimViewController {
     if (!this._hasValidRosterDrivers()) return;
     if (this._fetchError && this._isTerminalFetchError(this._fetchError)) return;
     this._fetchError = null;
+    if (this.replayMode === 'lap') {
+      this._lapCache.delete(this._getLapCacheKey(this.selectedLap));
+    }
     this._updateCanvasStatusOverlay();
     if (this.continuous && this._lapIndexError) {
       this._loadLapIndex();
     }
     if (this.replayMode === 'lap') {
-      this._loadLapReplay({ preserveElapsed: true });
+      this._loadLapReplay({ preserveElapsed: false });
     } else {
       this._refreshSessionData();
     }
@@ -2065,11 +2084,13 @@ export class SimViewController {
     const playEnabled = effectiveEnabled && hasSamples && !this._loadingLap;
     const controls = [
       this.playBtn,
+      this.thPlayBtn,
       this.resetBtn,
       this.scrubberEl,
       this.thScrubberEl,
       ...this.camBtns,
       ...this.speedBtns,
+      this.thSpeedBtn,
     ];
     for (const el of controls) {
       if (el) el.disabled = !playEnabled;
@@ -2521,6 +2542,22 @@ export class SimViewController {
       if (els?.card) els.card.style.setProperty('--car-accent', uiColor);
       if (els?.dot) els.dot.style.background = uiColor;
       if (els?.name) els.name.textContent = drv.number ? `${drv.code} #${drv.number}` : drv.code;
+      if (els?.card && !els.pitStartBadge && els.name?.parentElement) {
+        const pill = document.createElement('span');
+        pill.className = 'sim-status-pill flag-pit sim-pit-start-pill hidden';
+        pill.textContent = 'PIT-LANE START';
+        els.name.parentElement.appendChild(pill);
+        els.pitStartBadge = pill;
+      }
+      if (els?.pitStartBadge) {
+        const showPitStart = Boolean(
+          this.replayMode === 'lap' &&
+          this._session?.lap === 1 &&
+          !this._isNonRaceSession() &&
+          drv.pitLaneStart,
+        );
+        els.pitStartBadge.classList.toggle('hidden', !showPitStart);
+      }
       if (els?.compound) {
         const comp = getCompoundMeta(drv.compound);
         const ageTxt = drv.tyreAge !== null ? ` · ${drv.tyreAge}L` : '';
@@ -2559,8 +2596,13 @@ export class SimViewController {
     } else if (this.subtitleEl) {
       this.subtitleEl.textContent = `${this._buildSessionSubtitle()} · ${message}`;
     }
+    const hasUnavailableTelemetry = Boolean(
+      this._session &&
+      Array.isArray(this._session.drivers) &&
+      !this._session.drivers.some((d) => d.samples.length >= 2),
+    );
     if (this.emptyOverlayEl) {
-      if (this._fetchError) {
+      if (this._fetchError || hasUnavailableTelemetry) {
         this.emptyOverlayEl.classList.add('hidden');
       } else {
         this.emptyOverlayEl.textContent = message;
@@ -2619,6 +2661,19 @@ export class SimViewController {
     }
     const f = this._session?.flags;
     if (f) {
+      if (
+        this.replayMode === 'lap' &&
+        this._session?.lap === 1 &&
+        !this._isNonRaceSession() &&
+        Array.isArray(this._session?.drivers)
+      ) {
+        const pitStartDrivers = this._session.drivers
+          .filter((d) => Boolean(d.pitLaneStart))
+          .map((d) => this._escHtml(d.code));
+        if (pitStartDrivers.length > 0) {
+          pills.push(`<span class="sim-status-pill flag-pit">PIT-LANE START: ${pitStartDrivers.join(', ')}</span>`);
+        }
+      }
       if (f.pit) pills.push('<span class="sim-status-pill flag-pit">Pit Lap</span>');
       if (f.safety_car) pills.push('<span class="sim-status-pill flag-sc">Safety Car</span>');
       if (f.vsc) pills.push('<span class="sim-status-pill flag-vsc">VSC</span>');
@@ -3169,7 +3224,7 @@ export class SimViewController {
       isRace: true,
       lap: 1,
       isRollingOrSc: Boolean(f.safety_car || f.vsc),
-      isPitLane: Boolean(f.pit),
+      isPitLane: Boolean(f.pit || d1?.pitLaneStart || d2?.pitLaneStart),
     });
     return corr.applied ? corr : null;
   }

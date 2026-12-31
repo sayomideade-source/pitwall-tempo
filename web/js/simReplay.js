@@ -145,6 +145,7 @@ function normalizeReplayDriver(raw, index) {
       Number.isFinite(Number(raw?.grid_pos)) && Number(raw.grid_pos) >= 1
         ? Math.round(Number(raw.grid_pos))
         : null,
+    pitLaneStart: Boolean(raw?.pit_lane_start),
     samples,
   };
 }

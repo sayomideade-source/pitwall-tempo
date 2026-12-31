@@ -3131,6 +3131,287 @@ console.log(JSON.stringify({{
     assert out["qualiRc"]["supported"] is False
 
 
+def test_lap_replay_detects_pit_lane_start_brazil_sprint_9864_and_no_false_positives():
+    """9864 Lap 1 SAI launches from pit lane (59 km/h, 548.6 raw units away from stationary ALO)."""
+    from datetime import datetime, timedelta
+
+    class _PitStartFakeClient:
+        def __init__(self, scenarios):
+            self._scenarios = scenarios
+
+        def get_sessions(self, year=None, country_name=None, session_type=None, session_key=None):
+            return [{
+                "session_key": session_key,
+                "session_type": "Race",
+                "session_name": "Sprint" if session_key == 9864 else "Race",
+                "date_end": "2025-11-08T15:00:00+00:00",
+            }]
+
+        def get_drivers(self, session_key):
+            sc = self._scenarios[session_key]
+            return [
+                {"driver_number": d["num"], "name_acronym": d["code"], "team_colour": "006F62", "full_name": d["code"]}
+                for d in sc["drivers"]
+            ]
+
+        def get_laps(self, session_key, driver_number=None):
+            sc = self._scenarios[session_key]
+            rows = []
+            for d in sc["drivers"]:
+                if driver_number is not None and d["num"] != driver_number:
+                    continue
+                for ln, ldata in d["laps"].items():
+                    rows.append({
+                        "driver_number": d["num"],
+                        "lap_number": ln,
+                        "date_start": ldata["date_start"],
+                        "lap_duration": ldata["lap_duration"],
+                        "is_pit_out_lap": ldata.get("is_pit_out_lap", False),
+                        "is_pit_in_lap": False,
+                    })
+            return rows
+
+        def get_stints(self, session_key, driver_number=None):
+            sc = self._scenarios[session_key]
+            return [
+                {"driver_number": d["num"], "stint_number": 1, "lap_start": 1, "lap_end": 20, "compound": "SOFT", "tyre_age_at_start": 0}
+                for d in sc["drivers"]
+                if driver_number is None or d["num"] == driver_number
+            ]
+
+        def get_pit(self, session_key, driver_number=None):
+            return []
+
+        def get_race_control(self, session_key):
+            return []
+
+        def get_positions(self, session_key, date_lte=None):
+            sc = self._scenarios[session_key]
+            return [
+                {"driver_number": d["num"], "position": d["grid_pos"], "date": "2025-11-08T14:03:00+00:00"}
+                for d in sc["drivers"]
+            ]
+
+        def get_car_data_window(self, session_key, driver_number, date_start, date_end):
+            sc = self._scenarios[session_key]
+            d = next(x for x in sc["drivers"] if x["num"] == driver_number)
+            for ldata in d["laps"].values():
+                if ldata["date_start"] == date_start:
+                    return [
+                        {"date": ldata["date_start"], "speed": ldata["v0"], "throttle": 0, "brake": 0, "n_gear": 1, "drs": 0},
+                        {"date": ldata["date_t1"], "speed": ldata["v1"], "throttle": 80, "brake": 0, "n_gear": 2, "drs": 0},
+                    ]
+            return []
+
+        def get_location_window(self, session_key, driver_number, date_start, date_end):
+            sc = self._scenarios[session_key]
+            d = next(x for x in sc["drivers"] if x["num"] == driver_number)
+            for ldata in d["laps"].values():
+                if ldata["date_start"] == date_start:
+                    x0, y0 = ldata["xy0"]
+                    t0_dt = datetime.fromisoformat(ldata["date_start"].replace("Z", "+00:00"))
+                    dur = float(ldata["lap_duration"])
+                    return [
+                        {"date": (t0_dt + timedelta(seconds=dur * k / 4.0)).isoformat(), "x": x0 + k * 400.0, "y": y0 - k * 300.0, "z": 0}
+                        for k in range(5)
+                    ]
+            return []
+
+    t0 = "2025-11-08T14:03:20.793000+00:00"
+    t1 = "2025-11-08T14:03:21.793000+00:00"
+    l2_t0 = "2025-11-08T14:04:43.552000+00:00"
+    l2_t1 = "2025-11-08T14:04:44.552000+00:00"
+    scenarios = {
+        # Exact Brazil 2025 Sprint (9864) Lap 1 + Lap 2 values
+        9864: {
+            "drivers": [
+                {
+                    "num": 14, "code": "ALO", "grid_pos": 5,
+                    "laps": {
+                        1: {"date_start": t0, "date_t1": t1, "lap_duration": 82.759, "v0": 0.0, "v1": 30.0, "xy0": (-3662.0, -5320.0)},
+                        2: {"date_start": l2_t0, "date_t1": l2_t1, "lap_duration": 75.029, "v0": 310.0, "v1": 312.0, "xy0": (-3639.0, -5413.0)},
+                    },
+                },
+                {
+                    "num": 55, "code": "SAI", "grid_pos": 20,
+                    "laps": {
+                        1: {"date_start": t0, "date_t1": t1, "lap_duration": 96.583, "v0": 59.0, "v1": 65.0, "xy0": (-3329.0, -5756.0)},
+                        2: {"date_start": l2_t0, "date_t1": l2_t1, "lap_duration": 76.970, "v0": 308.0, "v1": 310.0, "xy0": (-3647.0, -5380.0)},
+                    },
+                },
+            ]
+        },
+        # Bahrain 7953 normal standing start (both stationary, close together)
+        7953: {
+            "drivers": [
+                {"num": 1, "code": "VER", "grid_pos": 1, "laps": {1: {"date_start": t0, "date_t1": t1, "lap_duration": 99.0, "v0": 0.0, "v1": 35.0, "xy0": (1000.0, 2000.0)}}},
+                {"num": 11, "code": "PER", "grid_pos": 2, "laps": {1: {"date_start": t0, "date_t1": t1, "lap_duration": 100.0, "v0": 0.0, "v1": 32.0, "xy0": (1016.0, 2000.0)}}},
+            ]
+        },
+        # Brazil 9636 normal standing start (both stationary, large grid separation)
+        9636: {
+            "drivers": [
+                {"num": 1, "code": "VER", "grid_pos": 17, "laps": {1: {"date_start": t0, "date_t1": t1, "lap_duration": 92.0, "v0": 0.0, "v1": 30.0, "xy0": (-3600.0, -5300.0)}}},
+                {"num": 4, "code": "NOR", "grid_pos": 1, "laps": {1: {"date_start": t0, "date_t1": t1, "lap_duration": 88.0, "v0": 0.0, "v1": 30.0, "xy0": (-2600.0, -6070.0)}}},
+            ]
+        },
+        # China 11245 normal standing start (both stationary)
+        11245: {
+            "drivers": [
+                {"num": 1, "code": "VER", "grid_pos": 1, "laps": {1: {"date_start": t0, "date_t1": t1, "lap_duration": 95.0, "v0": 0.0, "v1": 30.0, "xy0": (500.0, 500.0)}}},
+                {"num": 16, "code": "LEC", "grid_pos": 3, "laps": {1: {"date_start": t0, "date_t1": t1, "lap_duration": 96.0, "v0": 0.0, "v1": 30.0, "xy0": (620.0, 500.0)}}},
+            ]
+        },
+        # Explicit is_pit_out_lap=True on Lap 1
+        9999: {
+            "drivers": [
+                {"num": 14, "code": "ALO", "grid_pos": 5, "laps": {1: {"date_start": t0, "date_t1": t1, "lap_duration": 90.0, "v0": 0.0, "v1": 30.0, "xy0": (0.0, 0.0)}}},
+                {"num": 55, "code": "SAI", "grid_pos": 20, "laps": {1: {"date_start": t0, "date_t1": t1, "lap_duration": 99.0, "v0": 0.0, "v1": 10.0, "xy0": (0.0, 0.0), "is_pit_out_lap": True}}},
+            ]
+        },
+    }
+    client = TestClient(create_app(client=_PitStartFakeClient(scenarios)))
+
+    # 9864 Lap 1: SAI flagged as pit-lane start; real coordinates & order preserved
+    r1 = client.get("/api/sessions/9864/lap-replay?drivers=14,55&lap=1")
+    assert r1.status_code == 200
+    d1 = r1.json()
+    alo, sai = d1["drivers"]
+    assert alo["code"] == "ALO" and alo["pit_lane_start"] is False
+    assert sai["code"] == "SAI" and sai["pit_lane_start"] is True
+    assert sai["samples"][0]["x"] == -3329.0 and sai["samples"][0]["y"] == -5756.0
+    assert sai["lap_time"] == 96.583
+
+    # 9864 Lap 2: untouched, both False
+    r2 = client.get("/api/sessions/9864/lap-replay?drivers=14,55&lap=2")
+    assert r2.status_code == 200
+    assert all(drv["pit_lane_start"] is False for drv in r2.json()["drivers"])
+
+    # Zero false positives on normal standing starts
+    for sk, drvs in [(7953, "1,11"), (9636, "1,4"), (11245, "1,16")]:
+        rn = client.get(f"/api/sessions/{sk}/lap-replay?drivers={drvs}&lap=1")
+        assert rn.status_code == 200
+        assert all(drv["pit_lane_start"] is False for drv in rn.json()["drivers"]), f"False positive on {sk}"
+
+    # Explicit is_pit_out_lap=True on Lap 1
+    re = client.get("/api/sessions/9999/lap-replay?drivers=14,55&lap=1")
+    assert re.status_code == 200
+    e_alo, e_sai = re.json()["drivers"]
+    assert e_alo["pit_lane_start"] is False
+    assert e_sai["pit_lane_start"] is True
+
+
+def test_js_pit_lane_start_normalization_and_ui_contract():
+    """simReplay preserves pitLaneStart; simView displays PIT-LANE START badge and guards grid correction."""
+    import json
+    import subprocess
+
+    repo_root = Path(__file__).resolve().parents[1]
+    sim_replay_url = (repo_root / "web" / "js" / "simReplay.js").as_uri()
+    script = f"""
+import {{ buildLapReplaySession, resolveStandingGridStartCorrection }} from '{sim_replay_url}';
+const sess = buildLapReplaySession({{
+  lap: 1,
+  total_laps: 24,
+  session_type: 'Race',
+  flags: {{ pit: false, safety_car: false, vsc: false, deleted: false, missing_telemetry: false }},
+  drivers: [
+    {{ code: 'ALO', number: 14, team_colour: '229971', grid_pos: 5, pit_lane_start: false, lap_time: 82.759, samples: [{{ t: 0, x: -3662, y: -5320, speed: 0 }}, {{ t: 1, x: -3622, y: -5360, speed: 30 }}] }},
+    {{ code: 'SAI', number: 55, team_colour: '64C4FF', grid_pos: 20, pit_lane_start: true, lap_time: 96.583, samples: [{{ t: 0, x: -3329, y: -5756, speed: 59 }}, {{ t: 1, x: -3289, y: -5796, speed: 65 }}] }},
+  ],
+}});
+const noCorr = resolveStandingGridStartCorrection(sess.drivers[0], sess.drivers[1], {{ isRace: true, lap: 1, isPitLane: true }});
+console.log(JSON.stringify({{
+  aloPitStart: sess.drivers[0].pitLaneStart,
+  saiPitStart: sess.drivers[1].pitLaneStart,
+  noCorr,
+}}));
+"""
+    proc = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+    assert proc.returncode == 0, f"node failed: {proc.stderr}"
+    out = json.loads(proc.stdout)
+    assert out["aloPitStart"] is False
+    assert out["saiPitStart"] is True
+    assert out["noCorr"]["applied"] is False
+    assert out["noCorr"]["reason"] == "pit_lane"
+
+    sim_view_src = (repo_root / "web" / "js" / "simView.js").read_text(encoding="utf-8")
+    assert "PIT-LANE START:" in sim_view_src
+    assert "d1?.pitLaneStart || d2?.pitLaneStart" in sim_view_src
+    assert "sim-pit-start-pill" in sim_view_src
+
+
+def test_lap_replay_unavailable_telemetry_miami_10033_contract():
+    """Missing date_start / missing lap rows (Miami 10033) must stay honestly unavailable: GAP —, no fabricated cars, Retry shown."""
+    import json
+    import subprocess
+
+    class _UnavailableMiamiClient:
+        def get_sessions(self, year=None, country_name=None, session_type=None, session_key=None):
+            return [{"session_key": 10033, "session_type": "Race", "session_name": "Sprint", "date_end": "2025-05-03T17:00:00+00:00"}]
+
+        def get_drivers(self, session_key):
+            return [
+                {"driver_number": 14, "name_acronym": "ALO", "team_colour": "229971", "full_name": "ALO"},
+                {"driver_number": 55, "name_acronym": "SAI", "team_colour": "64C4FF", "full_name": "SAI"},
+            ]
+
+        def get_laps(self, session_key, driver_number=None):
+            dur = 93.165 if driver_number == 14 else 97.333
+            # L1 has date_start=None; L2..L5 absent; L10 timed to keep total_laps >= 5
+            return [
+                {"driver_number": driver_number, "lap_number": 1, "date_start": None, "lap_duration": dur, "is_pit_out_lap": False},
+                {"driver_number": driver_number, "lap_number": 10, "date_start": None, "lap_duration": 90.0, "is_pit_out_lap": False},
+            ]
+
+        def get_stints(self, session_key, driver_number=None):
+            return [{"driver_number": driver_number, "stint_number": 1, "lap_start": 1, "lap_end": 18, "compound": "INTERMEDIATE", "tyre_age_at_start": 0}]
+
+        def get_pit(self, session_key, driver_number=None):
+            return []
+
+        def get_race_control(self, session_key):
+            return []
+
+        def get_positions(self, session_key, date_lte=None):
+            return []
+
+        def get_car_data_window(self, session_key, driver_number, date_start, date_end):
+            return []
+
+        def get_location_window(self, session_key, driver_number, date_start, date_end):
+            return []
+
+    client = TestClient(create_app(client=_UnavailableMiamiClient()))
+    for lap in (1, 2, 3, 4, 5):
+        r = client.get(f"/api/sessions/10033/lap-replay?drivers=14,55&lap={lap}")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["flags"]["missing_telemetry"] is True
+        assert all(d["samples"] == [] for d in body["drivers"])
+
+    repo_root = Path(__file__).resolve().parents[1]
+    sim_replay_url = (repo_root / "web" / "js" / "simReplay.js").as_uri()
+    script = f"""
+import {{ computeDistanceGapSec, formatSimGapLabel }} from '{sim_replay_url}';
+const emptyDrv = {{ samples: [] }};
+const gapVal = computeDistanceGapSec(emptyDrv, emptyDrv, null, null, [0, 0], 0);
+const label = formatSimGapLabel({{ gapVal }});
+console.log(JSON.stringify({{ gapVal, label }}));
+"""
+    proc = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+    assert proc.returncode == 0, f"node failed: {proc.stderr}"
+    out = json.loads(proc.stdout)
+    assert out["gapVal"] is None
+    assert out["label"] == "—"
+
+    sim_view_src = (repo_root / "web" / "js" / "simView.js").read_text(encoding="utf-8")
+    assert "this._lapCache.delete(this._getLapCacheKey(this.selectedLap))" in sim_view_src
+    assert "this.thPlayBtn" in sim_view_src and "playEnabled" in sim_view_src
+    assert "Telemetry unavailable for Lap" in sim_view_src
+
+
+
 
 
 
