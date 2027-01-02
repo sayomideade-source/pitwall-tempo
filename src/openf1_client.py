@@ -66,6 +66,7 @@ class OpenF1Client:
         cache_dir: str | Path = "data/cache",
         min_delay_s: float = 0.35,
         max_mem_entries: int = 256,
+        mem_ttl_s: float = 300.0,
     ) -> None:
         if os.environ.get("VERCEL") and _is_default_repo_cache(cache_dir):
             self.cache_dir = Path(tempfile.gettempdir()) / "pitwall_openf1_cache"
@@ -77,24 +78,31 @@ class OpenF1Client:
             pass
         self.min_delay_s = min_delay_s
         self.max_mem_entries = max(1, int(max_mem_entries))
+        self.mem_ttl_s = max(0.0, float(mem_ttl_s))
         self._last_request_ts = 0.0
         self._rate_lock = threading.Lock()
         self._inflight_lock = threading.Lock()
         self._inflight: dict[str, _InFlightRequest] = {}
-        self._mem_cache: OrderedDict[str, list[dict[str, Any]]] = OrderedDict()
+        self._mem_cache: OrderedDict[str, tuple[float, list[dict[str, Any]]]] = OrderedDict()
         self._session_distance_cache: dict[int, int] = {}
         self.session = requests.Session()
 
     def _mem_get(self, key: str) -> list[dict[str, Any]] | None:
         with self._rate_lock:
-            val = self._mem_cache.get(key)
-            if val is not None:
-                self._mem_cache.move_to_end(key)
+            entry = self._mem_cache.get(key)
+            if entry is None:
+                return None
+            expires_at, val = entry
+            if self.mem_ttl_s > 0 and time.monotonic() >= expires_at:
+                self._mem_cache.pop(key, None)
+                return None
+            self._mem_cache.move_to_end(key)
             return val
 
     def _mem_put(self, key: str, data: list[dict[str, Any]]) -> None:
         with self._rate_lock:
-            self._mem_cache[key] = data
+            expires_at = time.monotonic() + self.mem_ttl_s if self.mem_ttl_s > 0 else float("inf")
+            self._mem_cache[key] = (expires_at, data)
             self._mem_cache.move_to_end(key)
             while len(self._mem_cache) > self.max_mem_entries:
                 self._mem_cache.popitem(last=False)

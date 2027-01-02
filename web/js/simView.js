@@ -2742,14 +2742,22 @@ export class SimViewController {
     if (!this._webglReady || !THREE || !this._session) return;
 
     const telSessionOk = Number(store.state.telemetry?.session_key) === Number(store.state.sessionKey);
-    const telRef = telSessionOk ? store.state.telemetry?.laps?.[0] : null;
+    const telRef = telSessionOk && Array.isArray(store.state.telemetry?.laps)
+      ? store.state.telemetry.laps
+          .slice()
+          .sort((a, b) => (Number(a?.driver_number) - Number(b?.driver_number))
+            || (Number(a?.lap_number) - Number(b?.lap_number))
+            || String(a?.lap_id || '').localeCompare(String(b?.lap_id || '')))[0] || null
+      : null;
     let xs = Array.isArray(telRef?.x) && telRef.x.length >= 20 ? telRef.x : null;
     let ys = Array.isArray(telRef?.y) && telRef.y.length >= 20 ? telRef.y : null;
     let keySrc = telRef?.lap_id ? `tel:${store.state.sessionKey}:${telRef.lap_id}` : null;
 
     const bestRepDrv = this._session.drivers
       .filter((d) => d.samples.length >= 20)
-      .sort((a, b) => b.samples.length - a.samples.length)[0] || null;
+      .sort((a, b) => (b.samples.length - a.samples.length)
+        || (Number(a.number) - Number(b.number))
+        || String(a.code || '').localeCompare(String(b.code || '')))[0] || null;
 
     if (xs && ys && bestRepDrv) {
       let tMinX = Infinity, tMaxX = -Infinity, tMinY = Infinity, tMaxY = -Infinity;

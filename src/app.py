@@ -47,7 +47,7 @@ DEFAULT_CACHE_DIR = REPO_ROOT / "data" / "cache"
 DEFAULT_PRECOMPUTED_DIR = REPO_ROOT / "data" / "precomputed"
 FALLBACK_TEAM_COLOUR = "#64748B"
 CACHE_SCHEMA_VERSION = "v1"
-REPLAY_SCHEMA_VERSION = "v2"
+REPLAY_SCHEMA_VERSION = "v3"
 RESPONSE_CACHE_MAX_ENTRIES = 128
 
 
@@ -1256,22 +1256,31 @@ def create_app(
         return api_cache_headers
 
     response_cache_lock = threading.Lock()
-    response_cache: OrderedDict[tuple[Any, ...], tuple[dict[str, Any], dict[str, str]]] = OrderedDict()
+    response_cache: OrderedDict[tuple[Any, ...], tuple[float, dict[str, Any], dict[str, str]]] = OrderedDict()
 
     def _response_cache_get(key: tuple[Any, ...]) -> tuple[dict[str, Any], dict[str, str]] | None:
         with response_cache_lock:
             entry = response_cache.get(key)
-            if entry is not None:
-                response_cache.move_to_end(key)
-            return entry
+            if entry is None:
+                return None
+            expires_at, content, headers = entry
+            if time.monotonic() >= expires_at:
+                response_cache.pop(key, None)
+                return None
+            response_cache.move_to_end(key)
+            return (content, headers)
 
     def _response_cache_put(
         key: tuple[Any, ...],
         content: dict[str, Any],
         headers: dict[str, str],
+        ttl_s: float = 300.0,
     ) -> None:
+        if headers.get("Cache-Control") == "no-store" or headers.get("CDN-Cache-Control") == "no-store":
+            return
+        expires_at = time.monotonic() + max(1.0, float(ttl_s))
         with response_cache_lock:
-            response_cache[key] = (content, headers)
+            response_cache[key] = (expires_at, content, headers)
             response_cache.move_to_end(key)
             while len(response_cache) > RESPONSE_CACHE_MAX_ENTRIES:
                 response_cache.popitem(last=False)
@@ -1397,8 +1406,11 @@ def create_app(
             payload["resolution"] = _resolve_catalog_match(events, year, match_event, match_session)
 
         sanitized = sanitize_records(payload)
-        headers = _cache_headers_for_year(year)
-        _response_cache_put(cache_key, sanitized, headers)
+        if events:
+            headers = _cache_headers_for_year(year)
+            _response_cache_put(cache_key, sanitized, headers)
+        else:
+            headers = no_store_headers
         return JSONResponse(
             content=sanitized,
             headers=headers,
@@ -1413,16 +1425,19 @@ def create_app(
         precomp_drivers = _get_precomputed_drivers(session_key)
         if precomp_drivers is not None:
             sess_year = _get_precomputed_session_year(session_key)
-            headers = _cache_headers_for_year(sess_year)
+            headers = _cache_headers_for_year(sess_year) if precomp_drivers else no_store_headers
             sanitized = sanitize_records({"session_key": int(session_key), "drivers": precomp_drivers})
-            _response_cache_put(cache_key, sanitized, headers)
+            if precomp_drivers:
+                _response_cache_put(cache_key, sanitized, headers)
             return JSONResponse(content=sanitized, headers=headers)
         drivers = _build_session_drivers(api_client, session_key)
         sanitized = sanitize_records({"session_key": int(session_key), "drivers": drivers})
-        _response_cache_put(cache_key, sanitized, api_cache_headers)
+        headers = api_cache_headers if drivers else no_store_headers
+        if drivers:
+            _response_cache_put(cache_key, sanitized, headers)
         return JSONResponse(
             content=sanitized,
-            headers=api_cache_headers,
+            headers=headers,
         )
 
     @application.get("/api/sessions/{session_key}/top-drivers")
@@ -1442,10 +1457,12 @@ def create_app(
                 "drivers": top_drivers,
             }
         )
-        _response_cache_put(cache_key, sanitized, api_cache_headers)
+        headers = api_cache_headers if top_drivers else no_store_headers
+        if top_drivers:
+            _response_cache_put(cache_key, sanitized, headers)
         return JSONResponse(
             content=sanitized,
-            headers=api_cache_headers,
+            headers=headers,
         )
 
     @application.get("/api/sessions/{session_key}/analysis")
@@ -1477,10 +1494,12 @@ def create_app(
         session_name = str(session_meta.get("session_name") or session_type)
         is_race = _is_race_session(session_type, session_name)
 
+        analysis_degraded = False
         try:
             race_control = api_client.get_race_control(session_key) or []
         except requests.RequestException:
             race_control = []
+            analysis_degraded = True
         neutralized_set = get_neutralized_laps(race_control) if is_race else set()
         neutralized_list = sorted(int(lap) for lap in neutralized_set)
         effective_fuel_effect = float(fuel_effect) if is_race else 0.0
@@ -1549,7 +1568,7 @@ def create_app(
                 "ideal_laps": [],
                 "pit_crossovers": [],
             }
-            return JSONResponse(content=sanitize_records(empty_payload))
+            return JSONResponse(content=sanitize_records(empty_payload), headers=no_store_headers)
 
         df_all = pd.concat(frames, ignore_index=True)
         for sec_col in ("duration_sector_1", "duration_sector_2", "duration_sector_3"):
@@ -1669,8 +1688,11 @@ def create_app(
             "pit_crossovers": pit_crossovers,
         }
         sanitized = sanitize_records(payload)
-        headers = _cache_headers_for_session(session_meta)
-        _response_cache_put(cache_key, sanitized, headers)
+        if analysis_degraded or not raw_lap_records:
+            headers = {**no_store_headers, "X-Cache-Degraded": "1"}
+        else:
+            headers = _cache_headers_for_session(session_meta)
+            _response_cache_put(cache_key, sanitized, headers)
         return JSONResponse(content=sanitized, headers=headers)
 
     @application.get("/api/sessions/{session_key}/telemetry")
@@ -1857,10 +1879,12 @@ def create_app(
         session_type = str(session_meta.get("session_type") or session_meta.get("session_name") or "Race")
         session_name = str(session_meta.get("session_name") or session_type)
         is_race = _is_race_session(session_type, session_name)
+        index_degraded = False
         try:
             race_control = api_client.get_race_control(session_key) or []
         except requests.RequestException:
             race_control = []
+            index_degraded = True
 
         comparison_total_laps = 0
         laps_by_drv: dict[int, dict[int, dict[str, Any]]] = {}
@@ -1877,15 +1901,18 @@ def create_app(
             except requests.RequestException as exc:
                 last_laps_exc = exc
                 drv_laps = []
+                index_degraded = True
             try:
                 stints_by_drv[drv_num] = api_client.get_stints(session_key, drv_num) or []
             except requests.RequestException:
                 stints_by_drv[drv_num] = []
+                index_degraded = True
             if hasattr(api_client, "get_pit"):
                 try:
                     pit_by_drv[drv_num] = api_client.get_pit(session_key, drv_num) or []
                 except requests.RequestException:
                     pit_by_drv[drv_num] = []
+                    index_degraded = True
             else:
                 pit_by_drv[drv_num] = []
             drv_map: dict[int, dict[str, Any]] = {}
@@ -2004,8 +2031,17 @@ def create_app(
             "events": events,
         }
         sanitized = sanitize_records(payload)
-        headers = {**_cache_headers_for_session(session_meta), "X-Cache-Schema": REPLAY_SCHEMA_VERSION}
-        _response_cache_put(cache_key, sanitized, headers)
+        if not laps_out or any(len(laps_by_drv.get(dn, {})) == 0 for dn in driver_numbers):
+            index_degraded = True
+        if index_degraded:
+            headers = {
+                **no_store_headers,
+                "X-Cache-Schema": REPLAY_SCHEMA_VERSION,
+                "X-Cache-Degraded": "1",
+            }
+        else:
+            headers = {**_cache_headers_for_session(session_meta), "X-Cache-Schema": REPLAY_SCHEMA_VERSION}
+            _response_cache_put(cache_key, sanitized, headers)
         return JSONResponse(content=sanitized, headers=headers)
 
     @application.get("/api/sessions/{session_key}/lap-replay")
@@ -2027,11 +2063,40 @@ def create_app(
         session_type = str(session_meta.get("session_type") or session_meta.get("session_name") or "Race")
         session_name = str(session_meta.get("session_name") or session_type)
         is_race = _is_race_session(session_type, session_name)
-        race_control = api_client.get_race_control(session_key) or []
         replay_laps_by_drv: dict[int, list[dict[str, Any]]] = {
             int(dn): (api_client.get_laps(session_key, dn) or [])
             for dn in driver_numbers
         }
+        # Validate lap bounds BEFORE expensive race_control/position/stints/pit/car_data/location calls.
+        comparison_total_laps = 0
+        for drv_laps in replay_laps_by_drv.values():
+            for row in drv_laps:
+                raw_ln = row.get("lap_number")
+                raw_dur = row.get("lap_duration")
+                if raw_ln is None or raw_dur is None:
+                    continue
+                try:
+                    if float(raw_dur) > 0:
+                        comparison_total_laps = max(comparison_total_laps, int(raw_ln))
+                except (TypeError, ValueError):
+                    continue
+        session_distance = _resolve_session_distance(api_client, session_key, is_race)
+        lap_totals = resolve_lap_totals(
+            is_race=is_race,
+            comparison_total_laps=comparison_total_laps,
+            session_distance=session_distance,
+        )
+        max_allowed_lap = max(
+            int(lap_totals.get("total_laps") or 0),
+            int(comparison_total_laps or 0),
+        )
+        if max_allowed_lap > 0 and lap > max_allowed_lap:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Lap {lap} exceeds available session laps ({max_allowed_lap}).",
+            )
+
+        race_control = api_client.get_race_control(session_key) or []
         rc_flags = get_race_control_lap_flags(
             race_control,
             lap,
@@ -2039,7 +2104,6 @@ def create_app(
             laps_by_driver=replay_laps_by_drv,
         )
 
-        comparison_total_laps = 0
         any_pit = False
         any_missing_telemetry = False
         any_deleted = bool(rc_flags["deleted"])
@@ -2242,22 +2306,6 @@ def create_app(
                         drv["pit_lane_start"] = True
                         break
 
-        session_distance = _resolve_session_distance(api_client, session_key, is_race)
-        lap_totals = resolve_lap_totals(
-            is_race=is_race,
-            comparison_total_laps=comparison_total_laps,
-            session_distance=session_distance,
-        )
-        max_allowed_lap = max(
-            int(lap_totals.get("total_laps") or 0),
-            int(comparison_total_laps or 0),
-        )
-        if max_allowed_lap > 0 and lap > max_allowed_lap:
-            raise HTTPException(
-                status_code=422,
-                detail=f"Lap {lap} exceeds available session laps ({max_allowed_lap}).",
-            )
-
         payload = {
             "lap": int(lap),
             **lap_totals,
@@ -2273,8 +2321,15 @@ def create_app(
             "drivers": driver_payloads,
         }
         sanitized = sanitize_records(payload)
-        headers = {**_cache_headers_for_session(session_meta), "X-Cache-Schema": REPLAY_SCHEMA_VERSION}
-        _response_cache_put(cache_key, sanitized, headers)
+        if any_missing_telemetry or not driver_payloads:
+            headers = {
+                **no_store_headers,
+                "X-Cache-Schema": REPLAY_SCHEMA_VERSION,
+                "X-Cache-Degraded": "1",
+            }
+        else:
+            headers = {**_cache_headers_for_session(session_meta), "X-Cache-Schema": REPLAY_SCHEMA_VERSION}
+            _response_cache_put(cache_key, sanitized, headers)
         return JSONResponse(content=sanitized, headers=headers)
 
     @application.get("/favicon.ico", response_model=None)

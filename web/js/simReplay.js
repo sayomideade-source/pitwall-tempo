@@ -8,7 +8,7 @@ import { normalizeHexColor } from './state.js';
 
 const DEFAULT_DRIVER_COLORS = ['#22D3EE', '#F97316'];
 
-export const REPLAY_SCHEMA_VERSION = 'v2';
+export const REPLAY_SCHEMA_VERSION = 'v3';
 
 async function _fetchJsonWithTimeoutRetry(url, { signal, timeoutMs = 15000, retries = 1 } = {}) {
   let lastErr = null;

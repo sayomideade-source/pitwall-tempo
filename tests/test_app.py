@@ -3412,13 +3412,13 @@ console.log(JSON.stringify({{ gapVal, label }}));
 
 
 def test_replay_schema_version_busts_cdn_cache_and_keeps_precomputed_v1():
-    """REPLAY_SCHEMA_VERSION v2 busts Vercel Edge CDN cache for /lap-replay and /lap-index while keeping CACHE_SCHEMA_VERSION v1."""
+    """REPLAY_SCHEMA_VERSION v3 busts Vercel Edge CDN cache for /lap-replay and /lap-index while keeping CACHE_SCHEMA_VERSION v1."""
     import json
     import subprocess
     from src import app as app_mod
 
     assert app_mod.CACHE_SCHEMA_VERSION == "v1"
-    assert app_mod.REPLAY_SCHEMA_VERSION == "v2"
+    assert app_mod.REPLAY_SCHEMA_VERSION == "v3"
 
     repo_root = Path(__file__).resolve().parents[1]
     sim_replay_url = (repo_root / "web" / "js" / "simReplay.js").as_uri()
@@ -3438,11 +3438,11 @@ console.log(JSON.stringify({{ REPLAY_SCHEMA_VERSION, capturedUrls }}));
     assert proc.returncode == 0, f"node failed: {proc.stderr}"
     js = json.loads(proc.stdout)
     assert js["REPLAY_SCHEMA_VERSION"] == app_mod.REPLAY_SCHEMA_VERSION
-    assert any("/lap-replay?" in u and "v=v2" in u for u in js["capturedUrls"])
-    assert any("/lap-index?" in u and "v=v2" in u for u in js["capturedUrls"])
+    assert any("/lap-replay?" in u and "v=v3" in u for u in js["capturedUrls"])
+    assert any("/lap-index?" in u and "v=v3" in u for u in js["capturedUrls"])
 
-    # Verify /lap-replay and /lap-index return X-Cache-Schema: v2 on both MISS and HIT,
-    # and accept optional ?v=v2 cleanly (backward-compatible when omitted).
+    # Verify /lap-replay and /lap-index return X-Cache-Schema: v3 on both MISS and HIT,
+    # and accept optional ?v=v3 cleanly (backward-compatible when omitted).
     class _SchemaFakeClient:
         def get_sessions(self, **kw):
             return [{"session_key": 9864, "session_type": "Race", "session_name": "Sprint", "date_end": "2025-11-08T15:00:00+00:00"}]
@@ -3494,24 +3494,24 @@ console.log(JSON.stringify({{ REPLAY_SCHEMA_VERSION, capturedUrls }}));
 
     client = TestClient(create_app(client=_SchemaFakeClient()))
     for url in (
-        "/api/sessions/9864/lap-replay?drivers=14,55&lap=1&v=v2",
-        "/api/sessions/9864/lap-replay?drivers=14,55&lap=1&v=v2",
+        "/api/sessions/9864/lap-replay?drivers=14,55&lap=1&v=v3",
+        "/api/sessions/9864/lap-replay?drivers=14,55&lap=1&v=v3",
         "/api/sessions/9864/lap-replay?drivers=14,55&lap=1",
     ):
         resp = client.get(url)
         assert resp.status_code == 200
-        assert resp.headers.get("X-Cache-Schema") == "v2"
+        assert resp.headers.get("X-Cache-Schema") == "v3"
         body = resp.json()
         assert body["drivers"][1]["code"] == "SAI"
         assert body["drivers"][1]["pit_lane_start"] is True
 
     for idx_url in (
-        "/api/sessions/9864/lap-index?drivers=14,55&v=v2",
-        "/api/sessions/9864/lap-index?drivers=14,55&v=v2",
+        "/api/sessions/9864/lap-index?drivers=14,55&v=v3",
+        "/api/sessions/9864/lap-index?drivers=14,55&v=v3",
     ):
         idx_resp = client.get(idx_url)
         assert idx_resp.status_code == 200
-        assert idx_resp.headers.get("X-Cache-Schema") == "v2"
+        assert idx_resp.headers.get("X-Cache-Schema") == "v3"
 
     # Cold open on precomputed catalogs/drivers still succeeds with 0 upstream calls
     class _ZeroUpstreamClient:
@@ -3523,6 +3523,188 @@ console.log(JSON.stringify({{ REPLAY_SCHEMA_VERSION, capturedUrls }}));
     drv_resp = zero_client.get("/api/sessions/7953/drivers")
     assert cat_resp.status_code == 200
     assert drv_resp.status_code == 200
+
+
+def test_f1_missing_lap_rows_break_race_trace_without_spike():
+    """F1: Miami 2025 (10033) style missing lap rows (e.g. L2-L13 absent) must not produce a +1200s spike."""
+    import pandas as pd
+    from src.analysis import compute_race_trace
+
+    rows = []
+    # Driver A has contiguous laps 1..18 (all 90.0s).
+    for lap in range(1, 19):
+        rows.append(
+            {
+                "driver_code": "VER",
+                "lap_number": lap,
+                "lap_duration": 90.0,
+                "date_start": f"2025-05-03T16:{(lap * 90) // 60:02d}:{(lap * 90) % 60:02d}+00:00",
+            }
+        )
+    # Driver B is missing rows L2..L13 (only L1 and L14..L18 present — 12-lap hole!).
+    for lap in [1, 14, 15, 16, 17, 18]:
+        rows.append(
+            {
+                "driver_code": "ALO",
+                "lap_number": lap,
+                "lap_duration": 91.0,
+                "date_start": f"2025-05-03T16:{(lap * 90) // 60:02d}:{(lap * 90) % 60:02d}+00:00",
+            }
+        )
+
+    traced = compute_race_trace(pd.DataFrame(rows))
+    alo = traced[traced["driver_code"] == "ALO"].set_index("lap_number")
+    ver = traced[traced["driver_code"] == "VER"].set_index("lap_number")
+
+    # After the missing-lap hole (L14..L18), ALO's cumulative time & race trace delta MUST be NaN (broken),
+    # never a fabricated +1000s spike.
+    for lap in (14, 15, 16, 17, 18):
+        assert pd.isna(alo.loc[lap, "cumulative_time_s"]), f"ALO L{lap} cumulative_time_s should be NaN after hole"
+        assert pd.isna(alo.loc[lap, "race_trace_delta_s"]), f"ALO L{lap} race_trace_delta_s should be NaN after hole"
+
+    # VER (complete contiguous sequence) must NOT be polluted by ALO's incomplete pace.
+    ver_deltas = ver["race_trace_delta_s"].dropna()
+    assert not ver_deltas.empty
+    assert ver_deltas.abs().max() < 1.0, f"VER race_trace_delta_s polluted by ALO hole: {ver_deltas.to_dict()}"
+
+
+def test_f2_simview_track_length_and_driver_order_invariance():
+    """F2: Brazil 2025 Sprint (9864) driver-order GAP must be identical for [14,55] and [55,14]."""
+    import re
+    from pathlib import Path
+
+    sim_view_src = (Path(__file__).resolve().parents[1] / "web" / "js" / "simView.js").read_text(encoding="utf-8")
+    # _rebuildTrackIfNeeded must break ties deterministically by driver number/code, not input array order.
+    match = re.search(r"const\s+bestRepDrv\s*=\s*this\._session\.drivers[\s\S]*?;", sim_view_src)
+    assert match is not None, "bestRepDrv selection not found in simView.js"
+    snippet = match.group(0)
+    assert "number" in snippet or "code" in snippet, (
+        f"bestRepDrv sort lacks deterministic tie-breaker (driver order leaks into _trackLengthWorld): {snippet}"
+    )
+
+    # Telemetry reference lap selection must also not depend on arbitrary laps[0] insertion order.
+    tel_match = re.search(r"const\s+telRef\s*=[\s\S]*?;", sim_view_src)
+    assert tel_match is not None, "telRef selection not found in simView.js"
+    tel_snippet = tel_match.group(0)
+    assert "sort(" in tel_snippet or "bestRepDrv" not in sim_view_src, (
+        f"telRef picks laps[0] directly without deterministic order-invariant sort: {tel_snippet}"
+    )
+
+
+def test_f3_empty_and_partial_responses_never_long_cached():
+    """F3: Empty/partial upstream responses must get no-store headers and never be stored in response_cache."""
+    import requests
+
+    class EmptyDriversStub(StubOpenF1Client):
+        def get_drivers(self, session_key: int):
+            return []
+
+    empty_client = TestClient(create_app(EmptyDriversStub()))
+    r_drv = empty_client.get("/api/sessions/99999/drivers")
+    assert r_drv.status_code == 200
+    assert r_drv.headers.get("Cache-Control") == "no-store"
+    assert r_drv.headers.get("CDN-Cache-Control") == "no-store"
+    assert r_drv.headers.get("Vercel-CDN-Cache-Control") == "no-store"
+
+    class EmptyAnalysisStub(StubOpenF1Client):
+        def get_session_by_key(self, session_key: int):
+            return {"session_key": session_key, "session_type": "Race", "session_name": "Race", "date_end": "2025-05-03T18:00:00+00:00"}
+
+        def get_laps(self, session_key: int, driver_number: int):
+            return []
+
+        def get_race_control(self, session_key: int):
+            raise requests.HTTPError("429 Too Many Requests")
+
+    ana_client = TestClient(create_app(EmptyAnalysisStub()))
+    r_ana = ana_client.get("/api/sessions/10033/analysis?drivers=4,81")
+    assert r_ana.status_code == 200
+    assert r_ana.headers.get("Cache-Control") == "no-store"
+    assert r_ana.headers.get("CDN-Cache-Control") == "no-store"
+    assert r_ana.headers.get("Vercel-CDN-Cache-Control") == "no-store"
+
+
+def test_f4_lap_replay_invalid_lap_returns_fast_422_without_expensive_fetches():
+    """F4: Out-of-range lap on /lap-replay must return 422 BEFORE car_data/location/position/stints/pit fetches."""
+    import time
+
+    class CountingStub(StubOpenF1Client):
+        def __init__(self):
+            super().__init__()
+            self.expensive_calls = []
+
+        def get_session_by_key(self, session_key: int):
+            return {"session_key": session_key, "session_type": "Race", "session_name": "Race", "date_end": "2025-03-02T17:00:00+00:00"}
+
+        def get_car_data_window(self, *args, **kwargs):
+            self.expensive_calls.append("car_data")
+            return super().get_car_data_window(*args, **kwargs)
+
+        def get_location_window(self, *args, **kwargs):
+            self.expensive_calls.append("location")
+            return super().get_location_window(*args, **kwargs)
+
+        def get_stints(self, *args, **kwargs):
+            self.expensive_calls.append("stints")
+            return super().get_stints(*args, **kwargs)
+
+        def get_pit(self, *args, **kwargs):
+            self.expensive_calls.append("pit")
+            return []
+
+        def get_positions(self, *args, **kwargs):
+            self.expensive_calls.append("position")
+            return []
+
+    stub = CountingStub()
+    client = TestClient(create_app(stub))
+    t0 = time.perf_counter()
+    res = client.get("/api/sessions/7953/lap-replay?drivers=4,81&lap=99")
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert res.status_code == 422
+    assert stub.expensive_calls == [], f"Expensive upstream calls ran before 422: {stub.expensive_calls}"
+    assert elapsed_ms < 500.0, f"422 took too long: {elapsed_ms:.1f}ms"
+
+
+def test_f18_partial_lap_index_never_cdn_cached_and_recovers_on_retry():
+    """F18: Degraded/partial /lap-index responses must return no-store headers and never poison cache."""
+    import requests
+
+    class FlakyLapIndexStub(StubOpenF1Client):
+        def __init__(self):
+            super().__init__()
+            self.fail_driver_81 = True
+            self.calls = 0
+
+        def get_session_by_key(self, session_key: int):
+            return {"session_key": session_key, "session_type": "Race", "session_name": "Race", "date_end": "2023-03-05T17:00:00+00:00"}
+
+        def get_laps(self, session_key: int, driver_number: int):
+            self.calls += 1
+            if driver_number == 81 and self.fail_driver_81:
+                raise requests.HTTPError("429 Too Many Requests")
+            return super().get_laps(session_key, driver_number)
+
+    stub = FlakyLapIndexStub()
+    client = TestClient(create_app(stub))
+
+    # First call: partial upstream failure (driver 81 429s). Must NOT be cached at CDN or in-process.
+    r1 = client.get("/api/sessions/7953/lap-index?drivers=4,81&v=v3")
+    assert r1.status_code == 200
+    assert r1.headers.get("Cache-Control") == "no-store"
+    assert r1.headers.get("CDN-Cache-Control") == "no-store"
+    assert r1.headers.get("Vercel-CDN-Cache-Control") == "no-store"
+    assert r1.headers.get("X-Cache-Degraded") == "1"
+
+    # Second call: upstream recovers. Must NOT serve stale poisoned partial response from response_cache.
+    stub.fail_driver_81 = False
+    calls_before = stub.calls
+    r2 = client.get("/api/sessions/7953/lap-index?drivers=4,81&v=v3")
+    assert r2.status_code == 200
+    assert stub.calls > calls_before, "Poisoned partial lap-index was served from in-process response_cache!"
+    assert r2.headers.get("X-Cache-Degraded") is None
+    assert "s-maxage=86400" in (r2.headers.get("CDN-Cache-Control") or "")
+
 
 
 

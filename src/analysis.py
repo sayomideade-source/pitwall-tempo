@@ -641,23 +641,46 @@ def compute_race_trace(df: pd.DataFrame) -> pd.DataFrame:
 
     for _, grp in out.groupby("driver_code", sort=False):
         ordered = grp.sort_values("lap_number")
+        lap_nums = pd.to_numeric(ordered["lap_number"], errors="coerce")
         durations = pd.to_numeric(ordered["lap_duration"], errors="coerce").copy()
 
         # In 2024+ OpenF1 races, standing-start Lap 1 often has lap_duration=None while
         # Laps 2..N are populated. Seed Lap 1 internally for Laps 2..N cumulative sums
         # while keeping Lap 1's own cumulative_time_s as NaN when its lap_duration is NaN.
         was_missing_mask = durations.isna().to_numpy(dtype=bool)
+        first_lap_num = int(lap_nums.iloc[0]) if (not ordered.empty and pd.notna(lap_nums.iloc[0])) else 0
         lap1_was_missing = (
             not ordered.empty
-            and int(ordered.iloc[0]["lap_number"]) == 1
+            and first_lap_num == 1
             and bool(was_missing_mask[0])
         )
         if lap1_was_missing:
             durations.iloc[0] = _infer_lap1_duration(ordered, lap1_fallback_s)
 
-        # Bridge interior missing lap durations so a single missing duration does not
-        # silently turn all subsequent cumulative_time_s values into NaN.
+        # Detect any non-contiguous lap-number hole (completely missing lap rows, e.g.
+        # Miami 2025 Sprint 10033 L2-L5 absent). Never sum across missing lap rows because
+        # `ref_pace_s * lap_number - cumulative_time_s` fabricates a huge +N*90s spike.
+        gap_break_pos: int | None = None
+        if not ordered.empty and first_lap_num > 1:
+            gap_break_pos = 0
+        else:
+            prev_lap_num: int | None = first_lap_num if first_lap_num >= 1 else None
+            for pos in range(1, len(ordered)):
+                raw_ln = lap_nums.iloc[pos]
+                if pd.isna(raw_ln):
+                    gap_break_pos = pos
+                    break
+                cur_ln = int(raw_ln)
+                if prev_lap_num is not None and cur_ln != prev_lap_num + 1:
+                    gap_break_pos = pos
+                    break
+                prev_lap_num = cur_ln
+
+        # Bridge interior missing lap durations on contiguous present rows so a single
+        # missing duration does not silently turn all subsequent cumulative_time_s values into NaN.
         for pos in range(len(ordered)):
+            if gap_break_pos is not None and pos >= gap_break_pos:
+                break
             if not pd.isna(durations.iloc[pos]):
                 continue
             row_cur = ordered.iloc[pos]
@@ -687,14 +710,18 @@ def compute_race_trace(df: pd.DataFrame) -> pd.DataFrame:
             durations.iloc[pos] = inferred
 
         cum_time = durations.cumsum(skipna=False)
+        if gap_break_pos is not None:
+            cum_time.iloc[gap_break_pos:] = np.nan
 
-        # Full-race pace for this driver: last valid cumulative time / laps completed.
-        valid_cum = cum_time.dropna()
-        if not valid_cum.empty:
-            last_idx = valid_cum.index[-1]
-            laps_done = float(ordered.loc[last_idx, "lap_number"])
-            if laps_done > 0:
-                driver_paces.append(float(valid_cum.iloc[-1]) / laps_done)
+        # Full-race pace for this driver: only include contiguous complete sequences
+        # so an incomplete driver with missing-lap holes never poisons ref_pace_s.
+        if gap_break_pos is None:
+            valid_cum = cum_time.dropna()
+            if not valid_cum.empty:
+                last_idx = valid_cum.index[-1]
+                laps_done = float(ordered.loc[last_idx, "lap_number"])
+                if laps_done > 0:
+                    driver_paces.append(float(valid_cum.iloc[-1]) / laps_done)
 
         # Keep cumulative_time_s as NaN on laps whose own lap_duration was missing.
         for pos, missing in enumerate(was_missing_mask):

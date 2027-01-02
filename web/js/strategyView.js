@@ -653,14 +653,82 @@ export function renderStrategyWorkspace({ els, strategyCharts, getDriversMap, re
     els.raceTraceTitle.textContent = isRace ? 'Pit-Wall Cumulative Race Trace' : 'Session Cumulative Delta';
   }
   if (els.raceTraceSubtitle) {
-    els.raceTraceSubtitle.textContent = isSingle
+    const baseSub = isSingle
       ? 'Time delta vs driver mean lap (s) • Higher = Faster'
       : isRace
         ? 'Time delta vs comparison mean pace (s) • Higher = Ahead on track'
         : 'Time delta vs session mean lap (s) • Higher = Faster';
+    const holeNotices = [];
+    if (isRace) {
+      const byDrv = new Map();
+      for (const l of laps) {
+        const key = l.driver_code || String(l.driver_number ?? '');
+        if (!key || !Number.isFinite(Number(l.lap_number))) continue;
+        if (!byDrv.has(key)) byDrv.set(key, []);
+        byDrv.get(key).push(Number(l.lap_number));
+      }
+      for (const [drv, nums] of byDrv.entries()) {
+        const sorted = Array.from(new Set(nums)).sort((a, b) => a - b);
+        if (!sorted.length) continue;
+        if (sorted[0] > 1) {
+          holeNotices.push(`${drv} missing L1–L${sorted[0] - 1}`);
+        } else {
+          for (let i = 1; i < sorted.length; i += 1) {
+            if (sorted[i] !== sorted[i - 1] + 1) {
+              const gStart = sorted[i - 1] + 1;
+              const gEnd = sorted[i] - 1;
+              holeNotices.push(gStart === gEnd ? `${drv} missing L${gStart}` : `${drv} missing L${gStart}–L${gEnd}`);
+              break;
+            }
+          }
+        }
+      }
+    }
+    els.raceTraceSubtitle.textContent = holeNotices.length
+      ? `${baseSub} • Trace broken at missing laps (${holeNotices.join('; ')})`
+      : baseSub;
   }
 
   strategyCharts.renderAll({ analysis, driversMap: getDriversMap(), fuelCorrectionEnabled: isRace && fuelCorrectionEnabled, showOutliers, theme });
+  // Stagger close SC/VSC markArea labels (< 8 laps apart) so adjacent bands (e.g. L29–30 and L33–34) never collide.
+  for (const chart of [strategyCharts.traceChart, strategyCharts.paceChart]) {
+    const opt = chart?.getOption?.();
+    const series = Array.isArray(opt?.series) ? opt.series : [];
+    const targetIdx = series.findIndex((s) => Array.isArray(s?.markArea?.data) && s.markArea.data.length > 1);
+    if (targetIdx === -1) continue;
+    const target = series[targetIdx];
+    let prevEnd = -Infinity;
+    let staggerIdx = 0;
+    const nextAreas = target.markArea.data.map((pair) => {
+      const start = Number(pair?.[0]?.xAxis);
+      const end = Number(pair?.[1]?.xAxis);
+      if (Number.isFinite(start) && Number.isFinite(prevEnd) && (start - prevEnd) < 8) {
+        staggerIdx = (staggerIdx + 1) % 3;
+      } else {
+        staggerIdx = 0;
+      }
+      if (Number.isFinite(end)) prevEnd = end;
+      const origName = String(pair[0]?.name || '');
+      const widthLaps = Number.isFinite(start) && Number.isFinite(end) ? (end - start) : 2;
+      const nextName = widthLaps < 1.2 ? origName.replace('SC/VSC ', '') : origName;
+      return [
+        {
+          ...pair[0],
+          name: nextName,
+          label: {
+            ...(pair[0]?.label || {}),
+            show: true,
+            position: 'insideTop',
+            distance: 4 + staggerIdx * 14,
+          },
+        },
+        pair[1],
+      ];
+    });
+    const nextSeries = series.slice();
+    nextSeries[targetIdx] = { ...target, markArea: { ...target.markArea, data: nextAreas } };
+    chart.setOption({ series: nextSeries });
+  }
   renderDegradationTable(els, degs, fuelCorrectionEnabled);
   renderIdealLapsTable(els, analysis.ideal_laps || [], analysis.laps || []);
   renderPitCrossoverTable(els, analysis.pit_crossovers || []);
