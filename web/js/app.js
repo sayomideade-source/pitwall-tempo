@@ -26,10 +26,37 @@ let lastFailedRequest = null;
 let catalogInFlight = null;
 let sessionInFlight = null;
 let bootstrapStarted = false;
+let yearSelectCtrl = null;
 let fuelTimer = null;
 let pitTimer = null;
 let wasLoadingStatus = false;
 const knownDriverLabels = new Map();
+
+function setYearSelectValue(year) {
+  if (!els.yearSelect) return;
+  const yrStr = String(year);
+  if (!Array.from(els.yearSelect.options).some((opt) => opt.value === yrStr)) {
+    const opt = document.createElement('option');
+    opt.value = yrStr;
+    opt.textContent = `${yrStr} Season`;
+    els.yearSelect.insertBefore(opt, els.yearSelect.firstChild);
+  }
+  els.yearSelect.value = yrStr;
+  yearSelectCtrl?.syncFromSelect();
+}
+
+function renderEmptyDriversState(message = 'No drivers available for this session yet.') {
+  if (els.easyLapPills) {
+    els.easyLapPills.innerHTML = `<div class="telemetry-empty-prompt"><span>${escapeHtml(message)}</span></div>`;
+  }
+  if (els.telemetryLapCards) {
+    els.telemetryLapCards.innerHTML = `<div class="telemetry-empty-prompt"><span>${escapeHtml(message)}</span></div>`;
+  }
+  if (els.easyHeadline) els.easyHeadline.textContent = message;
+  if (els.readoutHeadline) els.readoutHeadline.textContent = message;
+  if (els.easySamplePill) { els.easySamplePill.textContent = 'No Data'; els.easySamplePill.className = 'confidence-pill conf-low'; }
+  if (els.readoutConfidencePill) { els.readoutConfidencePill.textContent = 'No Data'; els.readoutConfidencePill.className = 'confidence-pill conf-low'; }
+}
 
 const setStatus = (t, on = false) => {
   if (!els.statusPill) return;
@@ -775,7 +802,9 @@ store.subscribe((s, prev) => {
     renderEasyCornerInsights();
   }
   if (s.telemetry !== prev?.telemetry) {
-    simCtrl.syncFromStore();
+    if (store.state.viewMode === 'sim') {
+      simCtrl.syncFromStore();
+    }
     const activeTab = els.viewTabs.find((b) => b.classList.contains('active'));
     glideTabPill(activeTab?.closest('.view-switcher'), activeTab, { animate: false });
   }
@@ -1107,6 +1136,11 @@ async function loadSession(sessionKey, { autoTel = false } = {}) {
       explicitDriversFromUrl: false,
     });
     drawDrivers();
+    if (!roster.length) {
+      renderEmptyDriversState('No drivers available for this session yet.');
+      setStatus('No drivers', false);
+      return;
+    }
     const shouldAutoCompare = (!autoTel || !consistentLapIds.length) && active.length > 0;
     const ok = await refreshAnalysis({ keepLoading: Boolean((autoTel && consistentLapIds.length) || shouldAutoCompare) });
     if (mySeq !== sessionLoadSeq) return;
@@ -1125,12 +1159,12 @@ async function loadSession(sessionKey, { autoTel = false } = {}) {
     if (lastFailedRequest?.kind === 'session' && Number(lastFailedRequest.sessionKey) === targetKey) {
       lastFailedRequest = null;
     }
-    if (!telFailed) {
-      showError('');
-      if (!window.echarts) setStatus('Charts unavailable (CDN blocked)', false);
-    } else {
+    if (telFailed) {
       lastFailedRequest = { kind: 'analysis', sessionKey: targetKey, year: store.state.year };
       setStatus('Error', false);
+    } else {
+      showError('');
+      if (!window.echarts) setStatus('Charts unavailable (CDN blocked)', false);
     }
   } catch (err) {
     if (mySeq !== sessionLoadSeq) return;
@@ -1162,7 +1196,7 @@ async function loadYearCatalog(year, { preserve = true, isSeasonSwitch = false, 
     sessionLoadSeq += 1;
     analysisAbort?.abort();
     topDriversAbort?.abort();
-    if (els.yearSelect) els.yearSelect.value = String(targetYear);
+    setYearSelectValue(targetYear);
   }
   const run = (async () => {
     const prevFound = findEventBySession(store.state.catalog?.events, store.state.sessionKey);
@@ -1232,7 +1266,7 @@ async function loadYearCatalog(year, { preserve = true, isSeasonSwitch = false, 
     }
 
     const changed = Number(picked?.sessionKey) !== Number(requestedSessionKey);
-    if (els.yearSelect) els.yearSelect.value = String(targetYear);
+    setYearSelectValue(targetYear);
     store.update({
       year: targetYear, catalog,
       meetingKey: picked?.meetingKey ?? null, sessionKey: picked?.sessionKey ?? null,
@@ -1246,6 +1280,9 @@ async function loadYearCatalog(year, { preserve = true, isSeasonSwitch = false, 
     if (picked?.sessionKey) await loadSession(picked.sessionKey, { autoTel: !changed && store.state.telemetryLapIds.length > 0 });
     else {
       drawDrivers({ loading: false });
+      renderStrategy();
+      if (els.banner) els.banner.textContent = `${targetYear} Season • No events available yet`;
+      showNotice(`No events are currently available for the ${targetYear} season.`);
       setStatus('No sessions', false);
     }
   } catch (err) {
@@ -1460,7 +1497,7 @@ function bindEvents() {
     container: els.cleaningPillContainer,
     origin: 'top left',
   });
-  enhanceSelectWithOriginMenu(els.yearSelect);
+  yearSelectCtrl = enhanceSelectWithOriginMenu(els.yearSelect);
   enhanceSelectWithOriginMenu(els.eventSelect);
   enhanceSelectWithOriginMenu(els.sessionSelect);
   els.mobileControlsToggle?.addEventListener('click', () => {
@@ -1518,7 +1555,7 @@ function bindEvents() {
     const prevDrivers = store.state.selectedDrivers.join(',');
     const prevLaps = store.state.telemetryLapIds.join(',');
     store.initFromUrl();
-    if (els.yearSelect) els.yearSelect.value = String(store.state.year);
+    setYearSelectValue(store.state.year);
     if (els.fuelToggle) els.fuelToggle.checked = Boolean(store.state.fuelCorrectionEnabled);
     if (els.fuelSlider) els.fuelSlider.value = Number(store.state.fuelEffect).toFixed(3);
     if (els.fuelValueLabel) els.fuelValueLabel.textContent = store.state.fuelCorrectionEnabled ? `${Number(store.state.fuelEffect).toFixed(3)} s/lap` : 'OFF (Raw)';
@@ -1551,7 +1588,7 @@ async function bootstrap() {
   if (store.state.urlWarnings?.length) {
     showNotice(store.state.urlWarnings.join(' '));
   }
-  if (els.yearSelect) els.yearSelect.value = String(store.state.year);
+  setYearSelectValue(store.state.year);
   if (els.fuelToggle) els.fuelToggle.checked = Boolean(store.state.fuelCorrectionEnabled);
   if (els.fuelSlider) els.fuelSlider.value = Number(store.state.fuelEffect).toFixed(3);
   if (els.fuelValueLabel) els.fuelValueLabel.textContent = store.state.fuelCorrectionEnabled ? `${Number(store.state.fuelEffect).toFixed(3)} s/lap` : 'OFF (Raw)';

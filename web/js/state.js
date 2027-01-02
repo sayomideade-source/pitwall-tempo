@@ -202,7 +202,7 @@ export class Store {
 
     if (params.has('year')) {
       const y = Number.parseInt(params.get('year'), 10);
-      if ([2023, 2024, 2025, 2026].includes(y)) {
+      if (Number.isInteger(y) && y >= 2023 && y <= 2030) {
         patch.year = y;
       } else {
         warnings.push(`Invalid season "${params.get('year')}" in URL — fell back to ${DEFAULT_STATE.year}.`);

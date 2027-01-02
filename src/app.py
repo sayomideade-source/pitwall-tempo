@@ -15,7 +15,7 @@ import time
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Path as PathParam, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 import pandas as pd
 import requests
@@ -49,6 +49,65 @@ FALLBACK_TEAM_COLOUR = "#64748B"
 CACHE_SCHEMA_VERSION = "v1"
 REPLAY_SCHEMA_VERSION = "v3"
 RESPONSE_CACHE_MAX_ENTRIES = 128
+MAX_RATE_BUCKETS = 4096
+_CACHE_VERSION_PARAM_RE = re.compile(r"^v[0-9]{1,4}$")
+
+
+def _extract_client_ip(request: Request) -> str:
+    """Extract a best-effort client IP without trusting spoofable leftmost X-Forwarded-For."""
+    vercel_xff = (request.headers.get("x-vercel-forwarded-for") or "").strip()
+    if vercel_xff:
+        parts = [p.strip() for p in vercel_xff.split(",") if p.strip()]
+        if parts:
+            return parts[-1][:64]
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        parts = [p.strip() for p in xff.split(",") if p.strip()]
+        if parts:
+            return parts[-1][:64]
+    return (request.client.host if request.client and request.client.host else "unknown")[:64]
+
+
+def _canonical_drivers_key(drivers_param: str | None) -> str:
+    """Canonicalise comma-separated driver numbers for order-insensitive cache keys."""
+    if not drivers_param or not drivers_param.strip():
+        return ""
+    tokens = [t.strip() for t in drivers_param.split(",") if t.strip()]
+    nums: list[int] = []
+    for tok in tokens:
+        try:
+            nums.append(int(tok))
+        except ValueError:
+            return drivers_param.strip()
+    return ",".join(str(n) for n in sorted(set(nums)))
+
+
+def _canonical_laps_key(laps_param: str) -> str:
+    """Canonicalise comma-separated driver:lap tokens for order-insensitive cache keys."""
+    tokens = [t.strip() for t in (laps_param or "").split(",") if t.strip()]
+    return ",".join(sorted(set(tokens)))
+
+
+def _validate_cache_version_param(v: str | None) -> None:
+    """Reject arbitrary cache-busting query strings on replay endpoints."""
+    if v is None:
+        return
+    if not _CACHE_VERSION_PARAM_RE.fullmatch(v):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid 'v' cache version parameter. Expected format like 'v3'.",
+        )
+
+
+class _EndpointFlight:
+    """Transient single-flight slot for concurrent identical API misses."""
+
+    __slots__ = ("event", "result", "error")
+
+    def __init__(self) -> None:
+        self.event = threading.Event()
+        self.result: tuple[dict[str, Any], dict[str, str]] | None = None
+        self.error: BaseException | None = None
 
 
 def _resolve_catalog_match(
@@ -1150,9 +1209,10 @@ def create_app(
         openapi_url=None if is_vercel else "/openapi.json",
     )
 
+    # NOTE: In-memory rate limiter is per-instance (no shared Redis/WAF backend).
     rate_limit_max = 120
     rate_limit_window_s = 60.0
-    rate_buckets: dict[str, list[float]] = {}
+    rate_buckets: OrderedDict[str, list[float]] = OrderedDict()
 
     csp_header = (
         "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; "
@@ -1170,29 +1230,35 @@ def create_app(
     @application.middleware("http")
     async def add_security_headers(request: Request, call_next):
         if request.url.path.startswith("/api/"):
-            fwd = request.headers.get("x-forwarded-for", "")
-            client_ip = (fwd.split(",")[0].strip() if fwd else "") or (
-                request.client.host if request.client else "unknown"
-            )
+            client_ip = _extract_client_ip(request)
             now = time.monotonic()
             cutoff = now - rate_limit_window_s
-            if len(rate_buckets) > 1000:
+            if len(rate_buckets) > MAX_RATE_BUCKETS:
                 stale_ips = [ip for ip, ts_list in rate_buckets.items() if not any(t > cutoff for t in ts_list)]
                 for ip in stale_ips:
                     rate_buckets.pop(ip, None)
+                while len(rate_buckets) > MAX_RATE_BUCKETS:
+                    rate_buckets.popitem(last=False)
             hits = [t for t in rate_buckets.get(client_ip, []) if t > cutoff]
             if len(hits) >= rate_limit_max:
                 rate_buckets[client_ip] = hits
+                rate_buckets.move_to_end(client_ip)
                 retry_after = max(1, int(rate_limit_window_s - (now - hits[0])))
                 resp_429 = JSONResponse(
                     status_code=429,
                     content={"detail": "Rate limit exceeded. Please wait before retrying."},
-                    headers={"Retry-After": str(retry_after)},
+                    headers={
+                        "Retry-After": str(retry_after),
+                        "Cache-Control": "no-store",
+                        "CDN-Cache-Control": "no-store",
+                        "Vercel-CDN-Cache-Control": "no-store",
+                    },
                 )
                 _apply_security_headers(resp_429)
                 return resp_429
             hits.append(now)
             rate_buckets[client_ip] = hits
+            rate_buckets.move_to_end(client_ip)
 
         response = await call_next(request)
         _apply_security_headers(response)
@@ -1203,13 +1269,25 @@ def create_app(
 
     @application.exception_handler(requests.Timeout)
     async def upstream_timeout_handler(request: Request, exc: requests.Timeout) -> JSONResponse:
-        return JSONResponse(status_code=504, content={"detail": "Upstream data source timed out — please retry"})
+        return JSONResponse(
+            status_code=504,
+            content={"detail": "Upstream data source timed out — please retry"},
+            headers={
+                "Cache-Control": "no-store",
+                "CDN-Cache-Control": "no-store",
+                "Vercel-CDN-Cache-Control": "no-store",
+            },
+        )
 
     @application.exception_handler(requests.RequestException)
     async def upstream_http_error_handler(request: Request, exc: requests.RequestException) -> JSONResponse:
         resp = getattr(exc, "response", None)
         if resp is not None and getattr(resp, "status_code", None) == 429:
-            headers: dict[str, str] = {}
+            headers: dict[str, str] = {
+                "Cache-Control": "no-store",
+                "CDN-Cache-Control": "no-store",
+                "Vercel-CDN-Cache-Control": "no-store",
+            }
             retry_after = resp.headers.get("Retry-After") if getattr(resp, "headers", None) else None
             if retry_after:
                 headers["Retry-After"] = str(retry_after)
@@ -1218,7 +1296,15 @@ def create_app(
                 content={"detail": "Upstream data source rate-limited — please retry"},
                 headers=headers,
             )
-        return JSONResponse(status_code=502, content={"detail": "Upstream data source unavailable"})
+        return JSONResponse(
+            status_code=502,
+            content={"detail": "Upstream data source unavailable"},
+            headers={
+                "Cache-Control": "no-store",
+                "CDN-Cache-Control": "no-store",
+                "Vercel-CDN-Cache-Control": "no-store",
+            },
+        )
 
     api_cache_headers = {
         "Cache-Control": "public, max-age=300, s-maxage=3600",
@@ -1257,6 +1343,45 @@ def create_app(
 
     response_cache_lock = threading.Lock()
     response_cache: OrderedDict[tuple[Any, ...], tuple[float, dict[str, Any], dict[str, str]]] = OrderedDict()
+    endpoint_flights_lock = threading.Lock()
+    endpoint_flights: dict[tuple[Any, ...], _EndpointFlight] = {}
+
+    def _run_endpoint_single_flight(
+        key: tuple[Any, ...],
+        builder,
+    ) -> tuple[dict[str, Any], dict[str, str]]:
+        """Deduplicate concurrent identical endpoint misses so only one build hits upstream."""
+        cached = _response_cache_get(key)
+        if cached is not None:
+            return cached
+        is_leader = False
+        with endpoint_flights_lock:
+            cached = _response_cache_get(key)
+            if cached is not None:
+                return cached
+            flight = endpoint_flights.get(key)
+            if flight is None:
+                flight = _EndpointFlight()
+                endpoint_flights[key] = flight
+                is_leader = True
+        if not is_leader:
+            flight.event.wait()
+            if flight.error is not None:
+                raise flight.error
+            assert flight.result is not None
+            return flight.result
+        try:
+            content, headers = builder()
+            _response_cache_put(key, content, headers)
+            flight.result = (content, headers)
+            return content, headers
+        except BaseException as exc:
+            flight.error = exc
+            raise
+        finally:
+            with endpoint_flights_lock:
+                endpoint_flights.pop(key, None)
+            flight.event.set()
 
     def _response_cache_get(key: tuple[Any, ...]) -> tuple[dict[str, Any], dict[str, str]] | None:
         with response_cache_lock:
@@ -1477,7 +1602,7 @@ def create_app(
             CACHE_SCHEMA_VERSION,
             "analysis",
             int(session_key),
-            drivers or "",
+            _canonical_drivers_key(drivers),
             round(float(fuel_effect), 6),
             round(float(iqr_k), 6),
             round(float(pit_loss), 6),
@@ -1700,7 +1825,7 @@ def create_app(
         session_key: int = PathParam(..., ge=1, le=_MAX_SESSION_KEY),
         laps: str = Query(..., max_length=128, description="Comma-separated driver:lap pairs, e.g. 14:36,55:37"),
     ) -> JSONResponse:
-        cache_key = (CACHE_SCHEMA_VERSION, "telemetry", int(session_key), laps)
+        cache_key = (CACHE_SCHEMA_VERSION, "telemetry", int(session_key), _canonical_laps_key(laps))
         cached = _response_cache_get(cache_key)
         if cached is not None:
             return JSONResponse(content=cached[0], headers=cached[1])
@@ -1867,181 +1992,186 @@ def create_app(
         drivers: str | None = Query(None, max_length=128, description="Comma-separated driver numbers (max 2), e.g. 14,55"),
         v: str | None = Query(None, max_length=16, description="Optional replay schema version for CDN cache keying"),
     ) -> JSONResponse:
-        cache_key = (REPLAY_SCHEMA_VERSION, "lap-index", int(session_key), drivers or "")
+        _validate_cache_version_param(v)
+        cache_key = (REPLAY_SCHEMA_VERSION, "lap-index", int(session_key), _canonical_drivers_key(drivers))
         cached = _response_cache_get(cache_key)
         if cached is not None:
             return JSONResponse(content=cached[0], headers=cached[1])
-        roster = _build_session_drivers(api_client, session_key)
-        roster_by_num = {int(d["driver_number"]): d for d in roster}
-        driver_numbers = _resolve_session_driver_numbers(api_client, session_key, drivers, roster)
 
-        session_meta = _get_session_meta(api_client, session_key)
-        session_type = str(session_meta.get("session_type") or session_meta.get("session_name") or "Race")
-        session_name = str(session_meta.get("session_name") or session_type)
-        is_race = _is_race_session(session_type, session_name)
-        index_degraded = False
-        try:
-            race_control = api_client.get_race_control(session_key) or []
-        except requests.RequestException:
-            race_control = []
-            index_degraded = True
+        def _build_lap_index() -> tuple[dict[str, Any], dict[str, str]]:
+            roster = _build_session_drivers(api_client, session_key)
+            roster_by_num = {int(d["driver_number"]): d for d in roster}
+            driver_numbers = _resolve_session_driver_numbers(api_client, session_key, drivers, roster)
 
-        comparison_total_laps = 0
-        laps_by_drv: dict[int, dict[int, dict[str, Any]]] = {}
-        stints_by_drv: dict[int, list[dict[str, Any]]] = {}
-        pit_by_drv: dict[int, list[dict[str, Any]]] = {}
-        corroborated_pit_laps_by_drv: dict[int, set[int]] = {}
-        successful_laps_fetches = 0
-        last_laps_exc: requests.RequestException | None = None
-
-        for drv_num in driver_numbers:
+            session_meta = _get_session_meta(api_client, session_key)
+            session_type = str(session_meta.get("session_type") or session_meta.get("session_name") or "Race")
+            session_name = str(session_meta.get("session_name") or session_type)
+            is_race = _is_race_session(session_type, session_name)
+            index_degraded = False
             try:
-                drv_laps = api_client.get_laps(session_key, drv_num) or []
-                successful_laps_fetches += 1
-            except requests.RequestException as exc:
-                last_laps_exc = exc
-                drv_laps = []
-                index_degraded = True
-            try:
-                stints_by_drv[drv_num] = api_client.get_stints(session_key, drv_num) or []
+                race_control = api_client.get_race_control(session_key) or []
             except requests.RequestException:
-                stints_by_drv[drv_num] = []
+                race_control = []
                 index_degraded = True
-            if hasattr(api_client, "get_pit"):
-                try:
-                    pit_by_drv[drv_num] = api_client.get_pit(session_key, drv_num) or []
-                except requests.RequestException:
-                    pit_by_drv[drv_num] = []
-                    index_degraded = True
-            else:
-                pit_by_drv[drv_num] = []
-            drv_map: dict[int, dict[str, Any]] = {}
-            for row in drv_laps:
-                raw_lap_num = row.get("lap_number")
-                if raw_lap_num is None:
-                    continue
-                lap_num = int(raw_lap_num)
-                if lap_num >= 1:
-                    drv_map[lap_num] = row
-                    comparison_total_laps = max(comparison_total_laps, lap_num)
-            laps_by_drv[drv_num] = drv_map
-            transitions = get_corroborated_pit_transitions(
-                stints=stints_by_drv[drv_num],
-                laps=drv_laps,
-                pit_records=pit_by_drv[drv_num],
-            )
-            pit_set = {int(t["pit_lap"]) for t in transitions} | {int(t["out_lap"]) for t in transitions}
-            corroborated_pit_laps_by_drv[drv_num] = pit_set
 
-        if driver_numbers and successful_laps_fetches == 0 and last_laps_exc is not None:
-            raise last_laps_exc
-
-        laps_lookup_idx = {int(dn): list(m.values()) for dn, m in laps_by_drv.items()}
-        laps_out: list[dict[str, Any]] = []
-        for lap_num in range(1, comparison_total_laps + 1):
-            rc_flags = get_race_control_lap_flags(
-                race_control,
-                lap_num,
-                driver_numbers,
-                laps_by_driver=laps_lookup_idx,
-            )
-            any_pit = False
-            any_missing_telemetry = False
-            any_deleted = bool(rc_flags["deleted"])
-            driver_entries: list[dict[str, Any]] = []
-            valid_times: list[float] = []
+            comparison_total_laps = 0
+            laps_by_drv: dict[int, dict[int, dict[str, Any]]] = {}
+            stints_by_drv: dict[int, list[dict[str, Any]]] = {}
+            pit_by_drv: dict[int, list[dict[str, Any]]] = {}
+            corroborated_pit_laps_by_drv: dict[int, set[int]] = {}
+            successful_laps_fetches = 0
+            last_laps_exc: requests.RequestException | None = None
 
             for drv_num in driver_numbers:
-                lap_entry = laps_by_drv[drv_num].get(lap_num)
+                try:
+                    drv_laps = api_client.get_laps(session_key, drv_num) or []
+                    successful_laps_fetches += 1
+                except requests.RequestException as exc:
+                    last_laps_exc = exc
+                    drv_laps = []
+                    index_degraded = True
+                try:
+                    stints_by_drv[drv_num] = api_client.get_stints(session_key, drv_num) or []
+                except requests.RequestException:
+                    stints_by_drv[drv_num] = []
+                    index_degraded = True
+                if hasattr(api_client, "get_pit"):
+                    try:
+                        pit_by_drv[drv_num] = api_client.get_pit(session_key, drv_num) or []
+                    except requests.RequestException:
+                        pit_by_drv[drv_num] = []
+                        index_degraded = True
+                else:
+                    pit_by_drv[drv_num] = []
+                drv_map: dict[int, dict[str, Any]] = {}
+                for row in drv_laps:
+                    raw_lap_num = row.get("lap_number")
+                    if raw_lap_num is None:
+                        continue
+                    lap_num = int(raw_lap_num)
+                    if lap_num >= 1:
+                        drv_map[lap_num] = row
+                        comparison_total_laps = max(comparison_total_laps, lap_num)
+                laps_by_drv[drv_num] = drv_map
+                transitions = get_corroborated_pit_transitions(
+                    stints=stints_by_drv[drv_num],
+                    laps=drv_laps,
+                    pit_records=pit_by_drv[drv_num],
+                )
+                pit_set = {int(t["pit_lap"]) for t in transitions} | {int(t["out_lap"]) for t in transitions}
+                corroborated_pit_laps_by_drv[drv_num] = pit_set
 
-                if (
-                    (lap_entry is not None and (bool(lap_entry.get("is_pit_out_lap")) or bool(lap_entry.get("is_pit_in_lap"))))
-                    or lap_num in corroborated_pit_laps_by_drv.get(drv_num, set())
-                ):
-                    any_pit = True
+            if driver_numbers and successful_laps_fetches == 0 and last_laps_exc is not None:
+                raise last_laps_exc
 
-                if lap_entry is not None and bool(lap_entry.get("is_deleted")):
-                    any_deleted = True
+            laps_lookup_idx = {int(dn): list(m.values()) for dn, m in laps_by_drv.items()}
+            laps_out: list[dict[str, Any]] = []
+            for lap_num in range(1, comparison_total_laps + 1):
+                rc_flags = get_race_control_lap_flags(
+                    race_control,
+                    lap_num,
+                    driver_numbers,
+                    laps_by_driver=laps_lookup_idx,
+                )
+                any_pit = False
+                any_missing_telemetry = False
+                any_deleted = bool(rc_flags["deleted"])
+                driver_entries: list[dict[str, Any]] = []
+                valid_times: list[float] = []
 
-                lap_time: float | None = None
-                if lap_entry is not None:
-                    lap_duration_raw = lap_entry.get("lap_duration")
-                    if lap_duration_raw is not None:
-                        try:
-                            parsed_dur = float(lap_duration_raw)
-                            if not math.isnan(parsed_dur) and not math.isinf(parsed_dur) and parsed_dur > 0.0:
-                                lap_time = round(parsed_dur, 3)
-                        except (TypeError, ValueError):
-                            lap_time = None
+                for drv_num in driver_numbers:
+                    lap_entry = laps_by_drv[drv_num].get(lap_num)
 
-                drv_missing = lap_entry is None or lap_time is None
-                if drv_missing or not lap_entry.get("date_start"):
-                    any_missing_telemetry = True
-                if lap_time is not None:
-                    valid_times.append(lap_time)
+                    if (
+                        (lap_entry is not None and (bool(lap_entry.get("is_pit_out_lap")) or bool(lap_entry.get("is_pit_in_lap"))))
+                        or lap_num in corroborated_pit_laps_by_drv.get(drv_num, set())
+                    ):
+                        any_pit = True
 
-                driver_entries.append(
+                    if lap_entry is not None and bool(lap_entry.get("is_deleted")):
+                        any_deleted = True
+
+                    lap_time: float | None = None
+                    if lap_entry is not None:
+                        lap_duration_raw = lap_entry.get("lap_duration")
+                        if lap_duration_raw is not None:
+                            try:
+                                parsed_dur = float(lap_duration_raw)
+                                if not math.isnan(parsed_dur) and not math.isinf(parsed_dur) and parsed_dur > 0.0:
+                                    lap_time = round(parsed_dur, 3)
+                            except (TypeError, ValueError):
+                                lap_time = None
+
+                    drv_missing = lap_entry is None or lap_time is None
+                    if drv_missing or not lap_entry.get("date_start"):
+                        any_missing_telemetry = True
+                    if lap_time is not None:
+                        valid_times.append(lap_time)
+
+                    driver_entries.append(
+                        {
+                            "number": int(drv_num),
+                            "lap_time": lap_time,
+                            "missing": drv_missing,
+                        }
+                    )
+
+                duration_s = round(max(valid_times), 3) if valid_times else 0.0
+                laps_out.append(
                     {
-                        "number": int(drv_num),
-                        "lap_time": lap_time,
-                        "missing": drv_missing,
+                        "lap": lap_num,
+                        "duration_s": duration_s,
+                        "flags": {
+                            "pit": any_pit,
+                            "safety_car": bool(rc_flags["safety_car"]),
+                            "vsc": bool(rc_flags["vsc"]),
+                            "deleted": any_deleted,
+                            "missing_telemetry": any_missing_telemetry,
+                        },
+                        "drivers": driver_entries,
                     }
                 )
 
-            duration_s = round(max(valid_times), 3) if valid_times else 0.0
-            laps_out.append(
-                {
-                    "lap": lap_num,
-                    "duration_s": duration_s,
-                    "flags": {
-                        "pit": any_pit,
-                        "safety_car": bool(rc_flags["safety_car"]),
-                        "vsc": bool(rc_flags["vsc"]),
-                        "deleted": any_deleted,
-                        "missing_telemetry": any_missing_telemetry,
-                    },
-                    "drivers": driver_entries,
-                }
+            while laps_out and laps_out[-1]["duration_s"] <= 0.0:
+                laps_out.pop()
+            comparison_total_laps = int(laps_out[-1]["lap"]) if laps_out else 0
+            session_distance = _resolve_session_distance(api_client, session_key, is_race)
+            lap_totals = resolve_lap_totals(
+                is_race=is_race,
+                comparison_total_laps=comparison_total_laps,
+                session_distance=session_distance,
             )
 
-        while laps_out and laps_out[-1]["duration_s"] <= 0.0:
-            laps_out.pop()
-        comparison_total_laps = int(laps_out[-1]["lap"]) if laps_out else 0
-        session_distance = _resolve_session_distance(api_client, session_key, is_race)
-        lap_totals = resolve_lap_totals(
-            is_race=is_race,
-            comparison_total_laps=comparison_total_laps,
-            session_distance=session_distance,
-        )
+            events = _build_replay_events(
+                driver_numbers=driver_numbers,
+                roster_by_num=roster_by_num,
+                stints_by_drv=stints_by_drv,
+                race_control=race_control,
+                total_laps=int(lap_totals["total_laps"]),
+                laps_by_drv=laps_by_drv,
+                pit_by_drv=pit_by_drv,
+            )
 
-        events = _build_replay_events(
-            driver_numbers=driver_numbers,
-            roster_by_num=roster_by_num,
-            stints_by_drv=stints_by_drv,
-            race_control=race_control,
-            total_laps=int(lap_totals["total_laps"]),
-            laps_by_drv=laps_by_drv,
-            pit_by_drv=pit_by_drv,
-        )
-
-        payload = {
-            **lap_totals,
-            "session_type": session_type,
-            "laps": laps_out,
-            "events": events,
-        }
-        sanitized = sanitize_records(payload)
-        if not laps_out or any(len(laps_by_drv.get(dn, {})) == 0 for dn in driver_numbers):
-            index_degraded = True
-        if index_degraded:
-            headers = {
-                **no_store_headers,
-                "X-Cache-Schema": REPLAY_SCHEMA_VERSION,
-                "X-Cache-Degraded": "1",
+            payload = {
+                **lap_totals,
+                "session_type": session_type,
+                "laps": laps_out,
+                "events": events,
             }
-        else:
-            headers = {**_cache_headers_for_session(session_meta), "X-Cache-Schema": REPLAY_SCHEMA_VERSION}
-            _response_cache_put(cache_key, sanitized, headers)
+            sanitized = sanitize_records(payload)
+            if not laps_out or any(len(laps_by_drv.get(dn, {})) == 0 for dn in driver_numbers):
+                index_degraded = True
+            if index_degraded:
+                headers = {
+                    **no_store_headers,
+                    "X-Cache-Schema": REPLAY_SCHEMA_VERSION,
+                    "X-Cache-Degraded": "1",
+                }
+            else:
+                headers = {**_cache_headers_for_session(session_meta), "X-Cache-Schema": REPLAY_SCHEMA_VERSION}
+            return sanitized, headers
+
+        sanitized, headers = _run_endpoint_single_flight(cache_key, _build_lap_index)
         return JSONResponse(content=sanitized, headers=headers)
 
     @application.get("/api/sessions/{session_key}/lap-replay")
@@ -2051,7 +2181,8 @@ def create_app(
         lap: int = Query(..., ge=1, le=500, description="Lap number to replay"),
         v: str | None = Query(None, max_length=16, description="Optional replay schema version for CDN cache keying"),
     ) -> JSONResponse:
-        cache_key = (REPLAY_SCHEMA_VERSION, "lap-replay", int(session_key), drivers or "", int(lap))
+        _validate_cache_version_param(v)
+        cache_key = (REPLAY_SCHEMA_VERSION, "lap-replay", int(session_key), _canonical_drivers_key(drivers), int(lap))
         cached = _response_cache_get(cache_key)
         if cached is not None:
             return JSONResponse(content=cached[0], headers=cached[1])
@@ -2342,9 +2473,7 @@ def create_app(
     @application.get("/robots.txt", response_model=None)
     def get_robots():
         body = "User-agent: *\nAllow: /\nSitemap: https://pitwall-tempo.vercel.app/sitemap.xml\n"
-        return JSONResponse(content=None, status_code=200) if False else __import__("fastapi").Response(
-            content=body, media_type="text/plain"
-        )
+        return Response(content=body, media_type="text/plain")
 
     @application.get("/sitemap.xml", response_model=None)
     def get_sitemap():
@@ -2354,7 +2483,7 @@ def create_app(
             '  <url><loc>https://pitwall-tempo.vercel.app/</loc></url>\n'
             '</urlset>\n'
         )
-        return __import__("fastapi").Response(content=xml, media_type="application/xml")
+        return Response(content=xml, media_type="application/xml")
 
     @application.get("/", response_model=None)
     def serve_index():

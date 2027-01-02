@@ -914,10 +914,10 @@ export class SimViewController {
           <span class="sim-theatre-note hidden" id="sim-theatre-note"></span>
         </div>
         <div class="sim-theatre-actions">
-          <button type="button" class="btn btn-primary btn-sm" id="sim-th-play">Play</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="sim-th-speed">1x</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="sim-th-sync">Race Clock</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="sim-th-continuous" aria-pressed="false">Continuous</button>
+          <button type="button" class="btn btn-primary btn-sm" id="sim-th-play" aria-label="Play or pause simulation">Play</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="sim-th-speed" aria-label="Cycle playback speed">1x</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="sim-th-sync" aria-label="Toggle Race Clock or Ghost Start">Race Clock</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="sim-th-continuous" aria-pressed="false" aria-label="Toggle continuous multi-lap playback">Continuous</button>
           <button type="button" class="btn btn-ghost btn-sm" id="sim-th-exit" aria-label="Exit theatre mode">Exit</button>
         </div>
       `;
@@ -1432,9 +1432,8 @@ export class SimViewController {
       this.draw(0);
     } catch (err) {
       if (err?.name === 'AbortError') {
-        if (this._fetchAbort === ctrl) {
-          this._loadingLap = false;
-          this._applySession();
+        if (this._lapIndexAbort === ctrl && this._lapIndexInFlightKey === idxKey) {
+          this._lapIndexInFlightKey = null;
         }
         return;
       }
@@ -1726,7 +1725,11 @@ export class SimViewController {
         this.thSpinnerEl?.classList.add('hidden');
         this.thRetryBtn?.classList.remove('hidden');
         if (this.thStatusMsgEl) {
-          this.thStatusMsgEl.textContent = `Telemetry unavailable for Lap ${this.selectedLap} — try another lap, Fastest Clean, or Retry`;
+          const idxEntry = this._lapTimeline?.entries?.find((e) => Number(e.lap) === Number(this.selectedLap));
+          const confirmedHole = Boolean(idxEntry?.flags?.missing_telemetry);
+          this.thStatusMsgEl.textContent = confirmedHole
+            ? `No upstream telemetry recorded for Lap ${this.selectedLap} — try another lap or Fastest Clean`
+            : `Telemetry unavailable for Lap ${this.selectedLap} — try another lap, Fastest Clean, or Retry`;
         }
         return;
       }
@@ -2223,6 +2226,8 @@ export class SimViewController {
       this._session = null;
       this._fetchError = null;
       this._loadingLap = false;
+      this._loadingLapKey = null;
+      this._lapIndexInFlightKey = null;
       this._trackKey = '';
       this._carKey = '';
       this._driverVisuals = null;
@@ -2313,6 +2318,10 @@ export class SimViewController {
       return;
     }
     this._sessionLoadError = null;
+
+    if (store.state.viewMode !== 'sim') {
+      return;
+    }
 
     if (this.continuous && this.replayMode === 'lap' && !this._lapTimeline && !this._lapIndexAbort?.signal?.aborted) {
       this._loadLapIndex();
@@ -2680,8 +2689,9 @@ export class SimViewController {
       if (f.deleted) pills.push('<span class="sim-status-pill flag-del">Deleted Lap</span>');
       if (f.missing_telemetry) {
         const missingDrivers = this._session.drivers.filter((d) => d.samples.length < 2).map((d) => d.code);
+        const isNonRace = this._isNonRaceSession();
         const label = missingDrivers.length === 1
-          ? `DNF / Missing: ${missingDrivers[0]}`
+          ? (isNonRace ? `No Telemetry: ${missingDrivers[0]}` : `DNF / Missing: ${missingDrivers[0]}`)
           : 'Missing Telemetry';
         pills.push(`<span class="sim-status-pill flag-miss">${label}</span>`);
       }
@@ -3332,7 +3342,7 @@ export class SimViewController {
       if (!els) return;
       const pct = samp?.progress ?? 0;
       const secNum = pct < 0.3333 ? 1 : pct < 0.6667 ? 2 : 3;
-      if (els.sector) els.sector.textContent = samp ? `Sector ${secNum}` : 'DNF / No Data';
+      if (els.sector) els.sector.textContent = samp ? `Sector ${secNum}` : (this._isNonRaceSession() ? 'No Telemetry' : 'DNF / No Data');
       if (els.speed) els.speed.textContent = samp?.speed !== null && samp?.speed !== undefined ? String(Math.round(samp.speed)) : '—';
       if (els.gear) els.gear.textContent = samp?.gear !== null && samp?.gear !== undefined ? String(Math.max(0, Math.min(8, Math.round(samp.gear)))) : '—';
       if (els.rpm) els.rpm.closest('.sim-metric-row, .sim-stat-row, div')?.classList.add('hidden');
@@ -3375,6 +3385,7 @@ export class SimViewController {
 
   _updateTagsAndOffscreen(poses, drivers, width, height, gapSec) {
     const THREE = window.THREE;
+    const placedTags = [];
     for (let i = 0; i < 2; i += 1) {
       const pose = poses[i];
       const tagEl = this.tagEls[i];
@@ -3396,10 +3407,18 @@ export class SimViewController {
         if (tagEl) {
           tagEl.classList.remove('hidden');
           const yNudge = i === 1 ? -10 : -26;
+          let tx = Math.max(32, Math.min(width - 32, sx + 22));
+          let ty = Math.max(18, Math.min(height - 10, sy + yNudge));
+          for (const prev of placedTags) {
+            if (Math.abs(tx - prev.x) < 52 && Math.abs(ty - prev.y) < 18) {
+              ty = ty >= prev.y ? Math.min(height - 10, prev.y + 18) : Math.max(18, prev.y - 18);
+            }
+          }
+          placedTags.push({ x: tx, y: ty });
           tagEl.style.fontSize = '9.5px';
           tagEl.style.padding = '1px 5px';
-          tagEl.style.left = `${Math.max(32, Math.min(width - 32, sx + 22))}px`;
-          tagEl.style.top = `${Math.max(18, Math.min(height - 10, sy + yNudge))}px`;
+          tagEl.style.left = `${tx}px`;
+          tagEl.style.top = `${ty}px`;
         }
       } else {
         tagEl?.classList.add('hidden');

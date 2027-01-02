@@ -3765,6 +3765,149 @@ def test_f18_partial_lap_index_never_cdn_cached_and_recovers_on_retry():
     assert "s-maxage=86400" in (r2.headers.get("CDN-Cache-Control") or "")
 
 
+def test_f5_rate_limiter_prefers_trusted_header_and_ignores_spoofed_leftmost_xff():
+    """F5: Rate limiter must not let clients bypass limits by spoofing leftmost X-Forwarded-For."""
+    client = TestClient(create_app(StubOpenF1Client()))
+    for i in range(120):
+        res = client.get(
+            "/api/version",
+            headers={
+                "x-vercel-forwarded-for": "203.0.113.10",
+                "x-forwarded-for": f"198.51.100.{i}, 203.0.113.10",
+            },
+        )
+        assert res.status_code == 200
+    blocked = client.get(
+        "/api/version",
+        headers={
+            "x-vercel-forwarded-for": "203.0.113.10",
+            "x-forwarded-for": "198.51.100.250, 203.0.113.10",
+        },
+    )
+    assert blocked.status_code == 429
+    assert blocked.headers.get("Retry-After") is not None
+
+
+def test_f8_endpoint_single_flight_deduplicates_concurrent_lap_index_misses():
+    """F8: Concurrent identical /lap-index misses must share one upstream build."""
+    import concurrent.futures
+    import threading
+    import time
+
+    class SlowLapIndexStub(StubOpenF1Client):
+        def __init__(self):
+            super().__init__()
+            self.lock = threading.Lock()
+            self.lap_calls = 0
+
+        def get_laps(self, session_key: int, driver_number: int):
+            with self.lock:
+                self.lap_calls += 1
+            time.sleep(0.08)
+            return super().get_laps(session_key, driver_number)
+
+    stub = SlowLapIndexStub()
+    client = TestClient(create_app(stub))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [pool.submit(client.get, "/api/sessions/7953/lap-index?drivers=4,81&v=v3") for _ in range(4)]
+        results = [f.result() for f in futs]
+
+    assert all(r.status_code == 200 for r in results)
+    # 2 drivers => 1 build calls get_laps 2 times (not 8 times for 4 concurrent callers)
+    assert stub.lap_calls == 2, f"Expected 2 upstream get_laps calls (single-flight), got {stub.lap_calls}"
+
+
+def test_f12_driver_order_cache_key_canonicalisation_and_429_no_store():
+    """F12: Order-insensitive driver queries share cache; upstream 429 sets no-store + Retry-After."""
+    import requests
+
+    class CountingStub(StubOpenF1Client):
+        def __init__(self):
+            super().__init__()
+            self.lap_calls = 0
+            self.raise_429 = False
+
+        def get_laps(self, session_key: int, driver_number: int):
+            if self.raise_429:
+                resp = requests.Response()
+                resp.status_code = 429
+                resp.headers["Retry-After"] = "7"
+                err = requests.HTTPError("429 Too Many Requests", response=resp)
+                raise err
+            self.lap_calls += 1
+            return super().get_laps(session_key, driver_number)
+
+    stub = CountingStub()
+    client = TestClient(create_app(stub))
+    r1 = client.get("/api/sessions/7953/lap-index?drivers=4,81&v=v3")
+    assert r1.status_code == 200
+    calls_after_first = stub.lap_calls
+    r2 = client.get("/api/sessions/7953/lap-index?drivers=81,4&v=v3")
+    assert r2.status_code == 200
+    assert stub.lap_calls == calls_after_first, "Reversed driver order should hit canonical cache entry"
+
+    stub.raise_429 = True
+    r429 = client.get("/api/sessions/7953/lap-index?drivers=14,4&v=v3")
+    assert r429.status_code == 429
+    assert r429.headers.get("Retry-After") == "7"
+    assert r429.headers.get("Cache-Control") == "no-store"
+    assert r429.headers.get("CDN-Cache-Control") == "no-store"
+
+
+def test_f13_index_html_has_balanced_details_tags():
+    """F13: web/index.html must not contain stray/unmatched <details> closing tags."""
+    import re
+
+    html = (Path(__file__).resolve().parents[1] / "web" / "index.html").read_text(encoding="utf-8")
+    opens = len(re.findall(r"<details\b", html, flags=re.IGNORECASE))
+    closes = len(re.findall(r"</details>", html, flags=re.IGNORECASE))
+    assert opens == closes, f"Unbalanced <details> tags: {opens} open vs {closes} close"
+
+
+def test_f16_rejects_arbitrary_cache_bust_version_param():
+    """F16: Arbitrary 'v' cache-bust strings on /lap-index and /lap-replay must be rejected with 400."""
+    client = TestClient(create_app(StubOpenF1Client()))
+    for bad_v in ("evil", "v3&foo=bar", "123", "cachebust99"):
+        r_idx = client.get("/api/sessions/7953/lap-index", params={"drivers": "4,81", "v": bad_v})
+        assert r_idx.status_code == 400, f"/lap-index accepted bad v={bad_v!r}: {r_idx.status_code}"
+        r_rep = client.get("/api/sessions/7953/lap-replay", params={"drivers": "4,81", "lap": 1, "v": bad_v})
+        assert r_rep.status_code == 400, f"/lap-replay accepted bad v={bad_v!r}: {r_rep.status_code}"
+    ok = client.get("/api/sessions/7953/lap-index", params={"drivers": "4,81", "v": "v3"})
+    assert ok.status_code == 200
+
+
+def test_f17_static_cache_policy_preserves_p3_no_cache_contract():
+    """F17: Unhashed HTML/JS/CSS retain P3 no-cache contract; Sim fetches are gated on viewMode === 'sim'."""
+    client = TestClient(create_app(StubOpenF1Client()))
+    for path in ("/", "/static/js/state.js", "/static/css/styles.css"):
+        res = client.get(path)
+        assert res.status_code == 200
+        assert "no-cache" in (res.headers.get("Cache-Control") or "")
+
+    app_js = (Path(__file__).resolve().parents[1] / "web" / "js" / "app.js").read_text(encoding="utf-8")
+    assert "if (store.state.viewMode === 'sim')" in app_js
+
+
+def test_f10_f15_f11_css_and_2027_dropdown_contract():
+    """Verify mobile lower-third CSS, theatre scroll lock CSS, and 2027 season dropdown support."""
+    root = Path(__file__).resolve().parents[1]
+    css = (root / "web" / "css" / "components.css").read_text(encoding="utf-8")
+    assert "html:has(#sim-canvas-wrap.is-theatre)" in css
+    assert "overflow: hidden !important" in css
+    assert "height: 100dvh" in css
+    assert "#sim-canvas-wrap:has(.sim-theatre-status:not(.hidden)) .sim-event-lower-third" in css
+    assert "#sim-workspace .sim-event-lower-third" in css
+
+    html = (root / "web" / "index.html").read_text(encoding="utf-8")
+    assert '<option value="2027">2027 Season</option>' in html
+
+    app_js = (root / "web" / "js" / "app.js").read_text(encoding="utf-8")
+    assert "function setYearSelectValue(year)" in app_js
+    assert "renderEmptyDriversState(" in app_js
+
+
+
+
 
 
 
