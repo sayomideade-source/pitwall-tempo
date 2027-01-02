@@ -3906,6 +3906,25 @@ def test_f10_f15_f11_css_and_2027_dropdown_contract():
     assert "renderEmptyDriversState(" in app_js
 
 
+def test_stale_trace_subtitle_and_empty_roster_notice_reset():
+    """Switching from a broken-trace race session to an empty-roster season must clear subtitles and skip false default notice."""
+    root = Path(__file__).resolve().parents[1]
+    strategy_js = (root / "web" / "js" / "strategyView.js").read_text(encoding="utf-8")
+    ws_fn = strategy_js.split("export function renderStrategyWorkspace(", 1)[1]
+    no_analysis_block = ws_fn.split("if (!analysis) {", 1)[1].split("return;", 1)[0]
+    assert "els.raceTraceTitle" in no_analysis_block, "if (!analysis) must reset els.raceTraceTitle"
+    assert "els.raceTraceSubtitle" in no_analysis_block, "if (!analysis) must reset els.raceTraceSubtitle"
+    assert "els.racePaceSubtitle" in no_analysis_block, "if (!analysis) must reset els.racePaceSubtitle"
+
+    app_js = (root / "web" / "js" / "app.js").read_text(encoding="utf-8")
+    assert "if (dropped.length > 0 && roster.length > 0)" in app_js, (
+        "False 'switched to default comparison' notice must be guarded by roster.length > 0"
+    )
+    empty_roster_block = app_js.split("if (!roster.length) {", 1)[1].split("return;", 1)[0]
+    assert "renderStrategy()" in empty_roster_block, "Empty roster path must call renderStrategy() to clear stale subtitles"
+
+
+
 
 
 

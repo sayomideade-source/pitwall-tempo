@@ -1107,7 +1107,7 @@ async function loadSession(sessionKey, { autoTel = false } = {}) {
     const prevSelected = store.state.selectedDrivers.slice(0, 2);
     let active = prevSelected.filter((n) => valid.has(Number(n)));
     const dropped = prevSelected.filter((n) => !valid.has(Number(n)));
-    if (dropped.length > 0) {
+    if (dropped.length > 0 && roster.length > 0) {
       const droppedTxt = dropped.map((n) => knownDriverLabels.get(Number(n)) || `#${n}`).join(', ');
       const fromUrl = store.state.explicitDriversFromUrl;
       if (!active.length) {
@@ -1137,6 +1137,8 @@ async function loadSession(sessionKey, { autoTel = false } = {}) {
     });
     drawDrivers();
     if (!roster.length) {
+      store.update({ analysis: null, telemetry: null, telemetryLapIds: [] }, { syncUrl: false, notify: false });
+      renderStrategy();
       renderEmptyDriversState('No drivers available for this session yet.');
       setStatus('No drivers', false);
       return;

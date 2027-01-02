@@ -566,6 +566,10 @@ export function renderStrategyWorkspace({ els, strategyCharts, getDriversMap, re
     if (els.kpiNeutralized) els.kpiNeutralized.textContent = '—';
     if (els.kpiBestIdeal) els.kpiBestIdeal.textContent = '—';
     if (els.kpiLowestDeg) els.kpiLowestDeg.textContent = '—';
+    if (els.racePaceTitle) els.racePaceTitle.textContent = 'Race Pace & Track Status';
+    if (els.racePaceSubtitle) els.racePaceSubtitle.textContent = 'Select drivers to plot lap times.';
+    if (els.raceTraceTitle) els.raceTraceTitle.textContent = 'Pit-Wall Cumulative Race Trace';
+    if (els.raceTraceSubtitle) els.raceTraceSubtitle.textContent = 'Time delta vs comparison mean pace (s) • Higher = Ahead on track';
     strategyCharts.renderAll({ analysis: null, driversMap: getDriversMap(), fuelCorrectionEnabled, showOutliers, theme });
     els.lapMatrixThead.innerHTML = '';
     els.lapMatrixTbody.innerHTML = '<tr><td class="empty-cell">Select drivers from the left rail to view lap matrix.</td></tr>';
