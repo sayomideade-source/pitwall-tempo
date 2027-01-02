@@ -3526,7 +3526,7 @@ console.log(JSON.stringify({{ REPLAY_SCHEMA_VERSION, capturedUrls }}));
 
 
 def test_f1_missing_lap_rows_break_race_trace_without_spike():
-    """F1: Miami 2025 (10033) style missing lap rows (e.g. L2-L13 absent) must not produce a +1200s spike."""
+    """F1: Miami 2025 (10033) style missing lap rows break cumulative time & re-zero post-hole race trace."""
     import pandas as pd
     from src.analysis import compute_race_trace
 
@@ -3556,16 +3556,75 @@ def test_f1_missing_lap_rows_break_race_trace_without_spike():
     alo = traced[traced["driver_code"] == "ALO"].set_index("lap_number")
     ver = traced[traced["driver_code"] == "VER"].set_index("lap_number")
 
-    # After the missing-lap hole (L14..L18), ALO's cumulative time & race trace delta MUST be NaN (broken),
-    # never a fabricated +1000s spike.
+    # After the missing-lap hole (L14..L18), ALO's cumulative_time_s MUST stay NaN (never fabricated).
     for lap in (14, 15, 16, 17, 18):
         assert pd.isna(alo.loc[lap, "cumulative_time_s"]), f"ALO L{lap} cumulative_time_s should be NaN after hole"
-        assert pd.isna(alo.loc[lap, "race_trace_delta_s"]), f"ALO L{lap} race_trace_delta_s should be NaN after hole"
+
+    # race_trace_delta_s re-zeros cleanly to 0.0 at L14 (start of contiguous post-hole segment)
+    # with no +1000s spike across L14..L18.
+    assert alo.loc[14, "race_trace_delta_s"] == 0.0, f"ALO L14 should re-zero to 0.0, got {alo.loc[14, 'race_trace_delta_s']}"
+    alo_post = alo.loc[[14, 15, 16, 17, 18], "race_trace_delta_s"]
+    assert alo_post.notna().all(), f"ALO post-hole deltas should be populated: {alo_post.to_dict()}"
+    assert alo_post.abs().max() < 5.0, f"ALO post-hole deltas spiked: {alo_post.to_dict()}"
 
     # VER (complete contiguous sequence) must NOT be polluted by ALO's incomplete pace.
     ver_deltas = ver["race_trace_delta_s"].dropna()
     assert not ver_deltas.empty
     assert ver_deltas.abs().max() < 1.0, f"VER race_trace_delta_s polluted by ALO hole: {ver_deltas.to_dict()}"
+
+
+def test_f1_miami_10033_post_hole_segments_rezero_with_shared_baseline():
+    """F1: Post-hole segments (Miami 10033 shape) re-zero cleanly at segment start with shared pace baseline."""
+    import pandas as pd
+    from src.analysis import compute_race_trace
+
+    rows = []
+    # ALO: L1 + L25..L56 (32 contiguous post-hole laps, slightly faster than SAI)
+    for lap in [1] + list(range(25, 57)):
+        rows.append({"driver_code": "ALO", "lap_number": lap, "lap_duration": 90.0 if lap > 1 else 95.0})
+    # SAI: L1 + L26..L57 (32 contiguous post-hole laps, slightly slower than ALO)
+    for lap in [1] + list(range(26, 58)):
+        rows.append({"driver_code": "SAI", "lap_number": lap, "lap_duration": 90.5 if lap > 1 else 96.0})
+    # Isolated single-lap island after a hole should stay NaN
+    rows.append({"driver_code": "ALO", "lap_number": 58, "lap_duration": None})
+    rows.append({"driver_code": "ALO", "lap_number": 59, "lap_duration": 91.0})
+
+    traced = compute_race_trace(pd.DataFrame(rows))
+    alo = traced[traced["driver_code"] == "ALO"].set_index("lap_number")
+    sai = traced[traced["driver_code"] == "SAI"].set_index("lap_number")
+
+    # cumulative_time_s stays NaN for every post-hole lap
+    assert alo.loc[25:59, "cumulative_time_s"].isna().all()
+    assert sai.loc[26:57, "cumulative_time_s"].isna().all()
+
+    # Re-zeros to 0.0 at each segment start
+    assert alo.loc[25, "race_trace_delta_s"] == 0.0
+    assert sai.loc[26, "race_trace_delta_s"] == 0.0
+
+    alo_post = alo.loc[25:56, "race_trace_delta_s"]
+    sai_post = sai.loc[26:57, "race_trace_delta_s"]
+    assert alo_post.notna().sum() >= 30
+    assert sai_post.notna().sum() >= 30
+    assert alo_post.abs().max() < 60.0
+    assert sai_post.abs().max() < 60.0
+
+    # Shared baseline: ALO (90.0s) trends positive, SAI (90.5s) trends negative
+    assert alo.loc[56, "race_trace_delta_s"] > 0.0
+    assert sai.loc[57, "race_trace_delta_s"] < 0.0
+
+    # Invalid lap (L58) and isolated single-lap island (L59) stay NaN
+    assert pd.isna(alo.loc[58, "race_trace_delta_s"])
+    assert pd.isna(alo.loc[59, "race_trace_delta_s"])
+
+
+def test_f1_strategy_view_breaks_race_trace_line_across_holes():
+    """F1: strategyView.js inserts explicit null break points with connectNulls: false and full dataZoom span."""
+    src = (Path(__file__).resolve().parents[1] / "web" / "js" / "strategyView.js").read_text(encoding="utf-8")
+    assert "Trace broken & re-zeroed after missing laps" in src
+    assert "connectNulls: false" in src
+    assert "curX > prevX + 1" in src
+    assert "prevX + 1, null" in src
+    assert "start: 0, end: 100" in src
 
 
 def test_f2_simview_track_length_and_driver_order_invariance():

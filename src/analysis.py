@@ -638,6 +638,8 @@ def compute_race_trace(df: pd.DataFrame) -> pd.DataFrame:
     lap1_fallback_s = float(valid_durations.median())
     out["cumulative_time_s"] = np.nan
     driver_paces: list[float] = []
+    post_hole_segments: list[list[tuple[Any, int, float]]] = []
+    post_hole_durs: list[float] = []
 
     for _, grp in out.groupby("driver_code", sort=False):
         ordered = grp.sort_values("lap_number")
@@ -712,6 +714,35 @@ def compute_race_trace(df: pd.DataFrame) -> pd.DataFrame:
         cum_time = durations.cumsum(skipna=False)
         if gap_break_pos is not None:
             cum_time.iloc[gap_break_pos:] = np.nan
+            seg: list[tuple[Any, int, float]] = []
+            prev_seg_ln: int | None = None
+            for pos in range(gap_break_pos, len(ordered)):
+                raw_ln = lap_nums.iloc[pos]
+                raw_dur = durations.iloc[pos]
+                if (
+                    pd.isna(raw_ln)
+                    or pd.isna(raw_dur)
+                    or not np.isfinite(float(raw_dur))
+                    or float(raw_dur) <= 0.0
+                ):
+                    if len(seg) >= 2:
+                        post_hole_segments.append(seg)
+                        post_hole_durs.extend(d for _, _, d in seg)
+                    seg = []
+                    prev_seg_ln = None
+                    continue
+                cur_ln = int(raw_ln)
+                cur_dur = float(raw_dur)
+                if prev_seg_ln is not None and cur_ln != prev_seg_ln + 1:
+                    if len(seg) >= 2:
+                        post_hole_segments.append(seg)
+                        post_hole_durs.extend(d for _, _, d in seg)
+                    seg = []
+                seg.append((ordered.index[pos], cur_ln, cur_dur))
+                prev_seg_ln = cur_ln
+            if len(seg) >= 2:
+                post_hole_segments.append(seg)
+                post_hole_durs.extend(d for _, _, d in seg)
 
         # Full-race pace for this driver: only include contiguous complete sequences
         # so an incomplete driver with missing-lap holes never poisons ref_pace_s.
@@ -736,6 +767,17 @@ def compute_race_trace(df: pd.DataFrame) -> pd.DataFrame:
         ref_pace_s * pd.to_numeric(out["lap_number"], errors="coerce")
         - out["cumulative_time_s"]
     )
+    if post_hole_segments:
+        seg_ref_pace_s = float(np.mean(post_hole_durs)) if post_hole_durs else lap1_fallback_s
+        for seg in post_hole_segments:
+            seg_start_ln = seg[0][1]
+            seg_first_dur = seg[0][2]
+            seg_cum = 0.0
+            for row_idx, cur_ln, cur_dur in seg:
+                seg_cum += cur_dur
+                out.loc[row_idx, "race_trace_delta_s"] = (
+                    seg_ref_pace_s * (cur_ln - seg_start_ln) - (seg_cum - seg_first_dur)
+                )
     out.index = original_index
     return out
 

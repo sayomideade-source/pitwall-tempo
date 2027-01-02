@@ -685,11 +685,45 @@ export function renderStrategyWorkspace({ els, strategyCharts, getDriversMap, re
       }
     }
     els.raceTraceSubtitle.textContent = holeNotices.length
-      ? `${baseSub} • Trace broken at missing laps (${holeNotices.join('; ')})`
+      ? `${baseSub} • Trace broken & re-zeroed after missing laps (${holeNotices.join('; ')})`
       : baseSub;
   }
 
   strategyCharts.renderAll({ analysis, driversMap: getDriversMap(), fuelCorrectionEnabled: isRace && fuelCorrectionEnabled, showOutliers, theme });
+  // Break race-trace line series across missing-lap holes with explicit null points so ECharts never
+  // draws diagonal bridges across missing laps, and ensure dataZoom spans 0..100% on fresh render.
+  if (strategyCharts.traceChart) {
+    const traceOpt = strategyCharts.traceChart.getOption?.();
+    const traceSeries = Array.isArray(traceOpt?.series) ? traceOpt.series : [];
+    let traceChanged = false;
+    const nextTraceSeries = traceSeries.map((s) => {
+      if (s?.type !== 'line' || !Array.isArray(s.data) || s.data.length < 2) return s;
+      const nextData = [];
+      let prevX = null;
+      let insertedBreak = false;
+      for (const item of s.data) {
+        const coords = Array.isArray(item) ? item : item?.value;
+        const curX = Array.isArray(coords) ? Number(coords[0]) : NaN;
+        if (Number.isInteger(prevX) && Number.isInteger(curX) && curX > prevX + 1) {
+          nextData.push(Array.isArray(item) ? [prevX + 1, null] : { value: [prevX + 1, null] });
+          insertedBreak = true;
+        }
+        nextData.push(item);
+        prevX = Number.isInteger(curX) ? curX : null;
+      }
+      if (!insertedBreak && s.connectNulls === false) return s;
+      traceChanged = true;
+      return { ...s, data: nextData, connectNulls: false };
+    });
+    const tracePatch = {};
+    if (traceChanged) tracePatch.series = nextTraceSeries;
+    if (Array.isArray(traceOpt?.dataZoom) && traceOpt.dataZoom.length) {
+      tracePatch.dataZoom = traceOpt.dataZoom.map((dz) => ({ ...dz, start: 0, end: 100 }));
+    }
+    if (Object.keys(tracePatch).length) {
+      strategyCharts.traceChart.setOption(tracePatch);
+    }
+  }
   // Stagger close SC/VSC markArea labels (< 8 laps apart) so adjacent bands (e.g. L29–30 and L33–34) never collide.
   for (const chart of [strategyCharts.traceChart, strategyCharts.paceChart]) {
     const opt = chart?.getOption?.();
